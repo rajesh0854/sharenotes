@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShareNotes — LAN Notepad &amp; File Hub</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- Full-window drag-and-drop overlay -->
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-overlay-box">
+      <div class="drop-icon">&#128228;</div>
+      <div class="drop-title">Drop files to share across your Wi-Fi</div>
+      <div class="drop-sub">Streams directly to host at full LAN speed</div>
+    </div>
+  </div>
+
+  <!-- Top Navigation Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-logo">&#9889;</span>
+      <span class="brand-name">ShareNotes</span>
+      <span id="conn-badge" class="badge badge-offline" title="Live sync status">
+        <span class="dot"></span>
+        <span id="peer-count">Connecting…</span>
+      </span>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="lan-url-btn" class="url-pill" title="Click to copy LAN URL">
+        <span id="lan-url-text">Detecting LAN…</span>
+        <span class="copy-tag">Copy</span>
+      </button>
+      <button id="theme-btn" class="icon-btn" title="Toggle Dark / Light theme">&#9728;</button>
+    </div>
+  </header>
+
+  <!-- Mobile View Switcher -->
+  <nav class="mobile-nav">
+    <button class="mobile-tab active" data-view="notepad">Notepad</button>
+    <button class="mobile-tab" data-view="clips">Clips <span id="mob-clips-cnt" class="pill-cnt">0</span></button>
+    <button class="mobile-tab" data-view="files">Files <span id="mob-files-cnt" class="pill-cnt">0</span></button>
+  </nav>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+    <!-- Left Pane: Live Multi-Tab Notepad -->
+    <section id="pane-notepad" class="pane pane-notepad active-mobile">
+      <div class="tabs-bar">
+        <div id="note-tabs" class="tabs-list"></div>
+        <button id="new-tab-btn" class="btn-ghost btn-sm" title="New Note Tab">+ Tab</button>
+      </div>
+
+      <div class="editor-toolbar">
+        <div class="toolbar-left">
+          <span id="sync-status" class="sync-status">Synced</span>
+          <span id="editor-stats" class="muted-meta">0 chars · 1 line</span>
+        </div>
+        <div class="toolbar-right">
+          <button id="mono-btn" class="btn-ghost btn-xs active" title="Toggle Monospace">Mono</button>
+          <button id="wrap-btn" class="btn-ghost btn-xs active" title="Toggle Word Wrap">Wrap</button>
+          <button id="copy-note-btn" class="btn-primary btn-xs" title="Copy entire note">Copy All</button>
+          <button id="clear-note-btn" class="btn-ghost btn-xs danger-text" title="Clear current note">Clear</button>
+        </div>
+      </div>
+
+      <textarea
+        id="note-editor"
+        class="note-editor mono wrap"
+        placeholder="Type or paste anything here — it syncs live across all devices on your Wi-Fi…"
+        spellcheck="false"
+      ></textarea>
+    </section>
+
+    <!-- Right Pane: Clips & Files -->
+    <aside class="pane pane-side">
+      <div class="side-tabs">
+        <button class="side-tab active" data-side="clips">
+          Quick Clips <span id="clips-count" class="pill-cnt">0</span>
+        </button>
+        <button class="side-tab" data-side="files">
+          Shared Files <span id="files-count" class="pill-cnt">0</span>
+        </button>
+      </div>
+
+      <!-- Quick Clips Panel -->
+      <div id="panel-clips" class="side-panel active">
+        <div class="clip-composer">
+          <textarea
+            id="clip-input"
+            rows="2"
+            placeholder="Paste a link, command, or snippet… (Ctrl+Enter to send)"
+          ></textarea>
+          <div class="clip-composer-actions">
+            <span class="muted-meta">Instant copy cards</span>
+            <div class="btn-row">
+              <button id="clear-clips-btn" class="btn-ghost btn-xs danger-text">Clear All</button>
+              <button id="send-clip-btn" class="btn-primary btn-xs">Send Clip</button>
+            </div>
+          </div>
+        </div>
+        <div id="clips-list" class="scroll-list"></div>
+      </div>
+
+      <!-- Shared Files Panel -->
+      <div id="panel-files" class="side-panel">
+        <div id="upload-zone" class="upload-zone">
+          <input id="file-input" type="file" multiple hidden />
+          <div class="upload-zone-title">Drop files, click to browse, or <code>Ctrl+V</code> image</div>
+          <div id="storage-meta" class="muted-meta">0 files · 0 B</div>
+        </div>
+
+        <div id="upload-progress-list" class="upload-progress-list"></div>
+
+        <div class="files-header">
+          <span class="muted-meta">Available on all devices</span>
+          <button id="clear-files-btn" class="btn-ghost btn-xs danger-text">Delete All</button>
+        </div>
+        <div id="files-list" class="scroll-list"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Preview Modal -->
+  <div id="preview-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <span id="preview-title" class="modal-title">Preview</span>
+        <div class="btn-row">
+          <a id="preview-download" class="btn-primary btn-xs" download>Download</a>
+          <button id="preview-close" class="icon-btn">&times;</button>
+        </div>
+      </div>
+      <div id="preview-body" class="preview-body"></div>
+    </div>
+  </div>
+
+  <!-- PIN Modal (only shown if SHARE_PIN is enabled) -->
+  <div id="pin-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <span class="modal-title">Enter LAN Passcode</span>
+      </div>
+      <div class="modal-body">
+        <p class="muted-meta">This ShareNotes hub is protected by a PIN.</p>
+        <input id="pin-input" type="password" class="text-input" placeholder="Enter PIN…" autocomplete="off" />
+        <div id="pin-error" class="error-text hidden">Incorrect PIN. Try again.</div>
+        <button id="pin-submit" class="btn-primary full-width">Unlock</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
