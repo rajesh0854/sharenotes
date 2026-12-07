@@ -716,9 +716,54 @@ class ShareServer:
         await send_response(writer, 200, data, mime)
 
 
+DISCOVERY_PORT = int(os.environ.get("SHARE_DISCOVERY_PORT", "41234"))
+DISCOVERY_MAGIC = b"SHARENOTES_DISCOVER"
+
+
+class DiscoveryProtocol(asyncio.DatagramProtocol):
+    def __init__(self, http_port: int):
+        self.http_port = http_port
+        self.transport = None
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data: bytes, addr):
+        if data.strip() != DISCOVERY_MAGIC or not self.transport:
+            return
+        ips = detect_lan_ips()
+        payload = json.dumps(
+            {
+                "service": "sharenotes",
+                "hostname": socket.gethostname(),
+                "port": self.http_port,
+                "ips": ips,
+                "url": f"http://{ips[0]}:{self.http_port}",
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        try:
+            self.transport.sendto(payload, addr)
+        except Exception:
+            pass
+
+
 async def run_server(host: str, port: int):
     app = ShareServer(host, port)
     server = await asyncio.start_server(app.handle_client, host, port)
+    loop = asyncio.get_running_loop()
+
+    # Start UDP LAN discovery beacon (non-fatal if port busy)
+    udp_transport = None
+    try:
+        udp_transport, _ = await loop.create_datagram_endpoint(
+            lambda: DiscoveryProtocol(port),
+            local_addr=("0.0.0.0", DISCOVERY_PORT),
+            allow_broadcast=True,
+        )
+    except OSError:
+        pass
+
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     ips = detect_lan_ips()
     print(f"[{ts}] ShareNotes listening on http://{host}:{port}", flush=True)
@@ -728,15 +773,18 @@ async def run_server(host: str, port: int):
         print("  -> PIN protection: ENABLED", flush=True)
 
     stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
             loop.add_signal_handler(sig, stop_event.set)
         except NotImplementedError:
             pass
 
-    async with server:
-        await stop_event.wait()
+    try:
+        async with server:
+            await stop_event.wait()
+    finally:
+        if udp_transport:
+            udp_transport.close()
     print("[INFO] ShareNotes stopped cleanly.", flush=True)
 
 
