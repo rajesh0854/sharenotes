@@ -205,21 +205,24 @@ def _build_matrix(ver: int, align: list[int], codewords: list[int]) -> list[list
             if not is_func[r][c] and ((r + c) % 2 == 0):
                 grid[r][c] ^= 1
 
-    # Write format bits
+    # Write format bits (ISO/IEC 18004: bit 14 is MSB, bit 0 is LSB)
     fmt = _format_bits(mask)
-    for i in range(6):
-        bit = (fmt >> i) & 1
-        grid[8][i] = bit
-        grid[size - 1 - i][8] = bit
-    grid[8][7] = (fmt >> 6) & 1
-    grid[8][8] = (fmt >> 7) & 1
-    grid[7][8] = (fmt >> 8) & 1
-    for i in range(9, 15):
-        bit = (fmt >> i) & 1
-        grid[14 - i][8] = bit
-        grid[8][size - 15 + i] = bit
-    grid[8][size - 8] = (fmt >> 7) & 1
-    grid[8][size - 7] = (fmt >> 6) & 1
+    # First copy around top-left finder
+    tl_coords = [
+        (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
+        (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8),
+    ]
+    # Second copy along bottom-left and top-right finders
+    br_coords = [
+        (size - 1, 8), (size - 2, 8), (size - 3, 8), (size - 4, 8),
+        (size - 5, 8), (size - 6, 8), (size - 7, 8),
+        (8, size - 8), (8, size - 7), (8, size - 6), (8, size - 5),
+        (8, size - 4), (8, size - 3), (8, size - 2), (8, size - 1),
+    ]
+    for idx_b, (r, c) in enumerate(tl_coords):
+        grid[r][c] = (fmt >> (14 - idx_b)) & 1
+    for idx_b, (r, c) in enumerate(br_coords):
+        grid[r][c] = (fmt >> (14 - idx_b)) & 1
 
     return grid
 
