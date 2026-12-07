@@ -170,14 +170,20 @@ do_open() {
 }
 
 do_stop() {
-  if ! is_running; then
+  local pid=""
+  if is_running; then
+    pid="$(cat "$PID_FILE")"
+  else
+    # Fallback: find any running instance of this server.py
+    pid="$(pgrep -f "python3.*${SERVER_PY}" 2>/dev/null | head -n 1 || true)"
+  fi
+
+  if [[ -z "$pid" ]]; then
     echo "ShareNotes is not running."
     rm -f "$PID_FILE" "$PORT_FILE"
     return 0
   fi
 
-  local pid
-  pid="$(cat "$PID_FILE")"
   echo "Stopping ShareNotes (PID $pid)..."
   kill -TERM "$pid" 2>/dev/null || true
 
