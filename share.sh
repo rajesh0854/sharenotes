@@ -32,11 +32,8 @@ get_active_port() {
   fi
 }
 
-print_urls() {
-  local port="$1"
-  echo "  Local:   http://127.0.0.1:${port}"
-  local ips
-  ips="$(python3 -c '
+get_lan_ips() {
+  python3 -c '
 import re, socket, subprocess
 ips = []
 try:
@@ -59,7 +56,37 @@ if not ips:
         pass
 for ip in ips:
     print(ip)
-' 2>/dev/null || true)"
+' 2>/dev/null || true
+}
+
+get_primary_url() {
+  local port="$1"
+  local first_ip
+  first_ip="$(get_lan_ips | head -n 1)"
+  if [[ -n "$first_ip" ]]; then
+    echo "http://${first_ip}:${port}"
+  else
+    echo "http://127.0.0.1:${port}"
+  fi
+}
+
+open_browser() {
+  local url="$1"
+  if command -v xdg-open >/dev/null 2>&1; then
+    nohup xdg-open "$url" >/dev/null 2>&1 &
+  elif command -v open >/dev/null 2>&1; then
+    nohup open "$url" >/dev/null 2>&1 &
+  else
+    return 0
+  fi
+  echo "  Browser: Opening $url"
+}
+
+print_urls() {
+  local port="$1"
+  echo "  Local:   http://127.0.0.1:${port}"
+  local ips
+  ips="$(get_lan_ips)"
   if [[ -n "$ips" ]]; then
     while IFS= read -r ip; do
       [[ -n "$ip" ]] && echo "  Wi-Fi:   http://${ip}:${port}"
@@ -70,11 +97,13 @@ for ip in ips:
 do_start() {
   local port="$DEFAULT_PORT"
   local pin="${SHARE_PIN:-}"
+  local should_open=1
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -p|--port) port="$2"; shift 2 ;;
       --pin)     pin="$2"; shift 2 ;;
+      --no-open) should_open=0; shift ;;
       *)         shift ;;
     esac
   done
@@ -85,6 +114,9 @@ do_start() {
     active_port="$(get_active_port)"
     echo "ShareNotes is already running (PID $pid)."
     print_urls "$active_port"
+    if [[ "$should_open" -eq 1 ]]; then
+      open_browser "$(get_primary_url "$active_port")"
+    fi
     return 0
   fi
 
@@ -116,12 +148,25 @@ do_start() {
     if [[ -n "$pin" ]]; then
       echo "  PIN:     ENABLED"
     fi
+    if [[ "$should_open" -eq 1 ]]; then
+      open_browser "$(get_primary_url "$port")"
+    fi
   else
     echo "Failed to start ShareNotes. Recent logs:" >&2
     tail -n 20 "$LOG_FILE" >&2 || true
     rm -f "$PID_FILE" "$PORT_FILE"
     return 1
   fi
+}
+
+do_open() {
+  if ! is_running; then
+    do_start "$@"
+    return $?
+  fi
+  local active_port
+  active_port="$(get_active_port)"
+  open_browser "$(get_primary_url "$active_port")"
 }
 
 do_stop() {
@@ -180,19 +225,21 @@ usage() {
 Usage: $(basename "$0") <command> [options]
 
 Commands:
-  start [--port PORT] [--pin PIN]   Start ShareNotes in the background (default port: 8080)
-  stop                              Stop ShareNotes gracefully
-  restart [--port PORT] [--pin PIN] Restart ShareNotes
-  status                            Show running status, memory usage, and Wi-Fi URLs
-  logs                              Follow server logs
+  start [--port PORT] [--pin PIN] [--no-open]   Start ShareNotes & open in browser (default port: 8080)
+  open                                          Open running ShareNotes in browser (starts if stopped)
+  stop                                          Stop ShareNotes gracefully
+  restart [--port PORT] [--pin PIN] [--no-open] Restart ShareNotes
+  status                                        Show running status, memory usage, and Wi-Fi URLs
+  logs                                          Follow server logs
 EOF
 }
 
-cmd="${1:-}"
+cmd="${1:-start}"
 shift || true
 
 case "$cmd" in
   start)   do_start "$@" ;;
+  open)    do_open "$@" ;;
   stop)    do_stop ;;
   restart) do_stop; do_start "$@" ;;
   status)  do_status ;;
