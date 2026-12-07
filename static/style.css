@@ -724,18 +724,110 @@ html, body {
 
 .hidden { display: none !important; }
 
-/* Responsive */
+/* Responsive (Tablets & Phones) */
 @media (max-width: 860px) {
-  .mobile-nav { display: flex; }
+  html, body {
+    height: 100dvh;
+  }
+  .topbar {
+    height: 48px;
+    padding: 0 10px;
+    gap: 8px;
+  }
+  .brand {
+    gap: 6px;
+    min-width: 0;
+  }
+  .brand-name {
+    font-size: 15px;
+  }
+  .badge {
+    padding: 2px 8px;
+    font-size: 11px;
+  }
+  .url-pill {
+    display: none;
+  }
+  .mobile-nav {
+    display: flex;
+    height: 42px;
+  }
+  .mobile-tab {
+    font-size: 13.5px;
+    padding: 10px 6px;
+    -webkit-tap-highlight-color: transparent;
+  }
   .workspace {
-    height: calc(100vh - 92px);
+    height: calc(100dvh - 90px);
     grid-template-columns: 1fr;
   }
   .pane-notepad, .pane-side {
     display: none;
     border-right: none;
   }
-  .pane.active-mobile { display: flex; }
-  .side-tabs { display: none; }
-  .url-pill { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+  .pane.active-mobile {
+    display: flex;
+  }
+  .side-tabs {
+    display: none;
+  }
+  .side-panel {
+    padding: 10px;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .tabs-bar {
+    padding: 6px 8px 0;
+  }
+  .note-tab {
+    padding: 8px 12px;
+    font-size: 13.5px;
+  }
+  .editor-toolbar {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .toolbar-left {
+    gap: 6px;
+  }
+  .toolbar-right {
+    gap: 5px;
+  }
+  #mono-btn, #wrap-btn {
+    display: none;
+  }
+  .note-editor,
+  .clip-composer textarea,
+  .text-input {
+    font-size: 16px; /* prevents iOS Safari auto-zoom on focus */
+  }
+  .note-editor {
+    padding: 12px;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+  .btn-xs {
+    padding: 7px 11px;
+    font-size: 13px;
+    min-height: 34px;
+  }
+  .btn-sm {
+    padding: 7px 11px;
+    font-size: 13px;
+  }
+  .upload-zone {
+    padding: 18px 12px;
+  }
+  .file-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .file-actions {
+    justify-content: flex-end;
+  }
+  .clip-footer {
+    flex-wrap: wrap;
+  }
+  .modal {
+    padding: 10px;
+  }
 }
