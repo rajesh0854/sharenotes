@@ -16,6 +16,12 @@
   const peerCount = $("peer-count");
   const lanUrlBtn = $("lan-url-btn");
   const lanUrlText = $("lan-url-text");
+  const qrBtn = $("qr-btn");
+  const qrModal = $("qr-modal");
+  const qrClose = $("qr-close");
+  const qrContainer = $("qr-container");
+  const qrUrlLabel = $("qr-url-label");
+  const qrCopyBtn = $("qr-copy-btn");
   const themeBtn = $("theme-btn");
 
   const noteTabsEl = $("note-tabs");
@@ -536,8 +542,12 @@
     }
   });
 
-  // LAN URL Copy
+  // LAN URL Copy & QR Modal
   lanUrlBtn.addEventListener("click", () => copyText(lanUrl, `Copied ${lanUrl}`));
+  qrBtn.addEventListener("click", () => qrModal.classList.remove("hidden"));
+  qrClose.addEventListener("click", () => qrModal.classList.add("hidden"));
+  qrModal.querySelector(".modal-backdrop").addEventListener("click", () => qrModal.classList.add("hidden"));
+  qrCopyBtn.addEventListener("click", () => copyText(lanUrl, `Copied ${lanUrl}`));
 
   // PIN Unlock
   pinSubmit.addEventListener("click", async () => {
@@ -662,6 +672,10 @@
     if (info.urls && info.urls.length > 0) {
       lanUrl = info.urls[0];
       lanUrlText.textContent = lanUrl.replace(/^https?:\/\//, "");
+      qrUrlLabel.textContent = lanUrl;
+    }
+    if (info.qr_svg) {
+      qrContainer.innerHTML = info.qr_svg;
     }
     notes = notesRes.notes || [];
     clips = clipsRes.clips || [];

@@ -21,6 +21,8 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
+import qr
+
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("SHARE_DATA_DIR", BASE_DIR / "data"))
@@ -400,6 +402,10 @@ class ShareServer:
             if method == "GET" and path == "/api/info":
                 ips = detect_lan_ips()
                 urls = [f"http://{ip}:{self.port}" for ip in ips]
+                try:
+                    qr_svg = qr.make_svg(urls[0]) if urls else ""
+                except Exception:
+                    qr_svg = ""
                 await send_json(
                     writer,
                     200,
@@ -408,6 +414,7 @@ class ShareServer:
                         "port": self.port,
                         "ips": ips,
                         "urls": urls,
+                        "qr_svg": qr_svg,
                         "peers": len(self.hub.clients),
                         "pin_enabled": bool(SHARE_PIN),
                         "storage": self.store.storage_stats(),

@@ -32,6 +32,7 @@
         <span id="lan-url-text">Detecting LAN…</span>
         <span class="copy-tag">Copy</span>
       </button>
+      <button id="qr-btn" class="btn-ghost btn-xs" title="Show QR Code for mobile devices">QR</button>
       <button id="theme-btn" class="icon-btn" title="Toggle Dark / Light theme">&#9728;</button>
     </div>
   </header>
@@ -134,6 +135,23 @@
         </div>
       </div>
       <div id="preview-body" class="preview-body"></div>
+    </div>
+  </div>
+
+  <!-- QR Code Modal -->
+  <div id="qr-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <span class="modal-title">Open on Mobile / Tablet</span>
+        <button id="qr-close" class="icon-btn">&times;</button>
+      </div>
+      <div class="modal-body qr-modal-body">
+        <div id="qr-container" class="qr-container"></div>
+        <div id="qr-url-label" class="qr-url-label"></div>
+        <p class="muted-meta" style="text-align:center;">Scan with your phone camera on the same Wi-Fi network to share notes &amp; files.</p>
+        <button id="qr-copy-btn" class="btn-primary full-width">Copy URL</button>
+      </div>
     </div>
   </div>
 
