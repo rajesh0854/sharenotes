@@ -24,6 +24,8 @@
   const qrUrlLabel = $("qr-url-label");
   const qrCopyBtn = $("qr-copy-btn");
   const themeBtn = $("theme-btn");
+  const transferPill = $("transfer-pill");
+  const pageTitle = document.title;
 
   const noteTabsEl = $("note-tabs");
   const newTabBtn = $("new-tab-btn");
@@ -239,10 +241,13 @@
     document.querySelector(".pane-side").classList.toggle("active-mobile", side);
     document.querySelectorAll(".mobile-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
     if (!side) return;
+    localStorage.setItem("share_side", view);
     document.querySelectorAll(".side-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
     document.querySelectorAll(".side-panel").forEach((p) => p.classList.toggle("active", p.id === `panel-${view}`));
   }
   document.querySelectorAll("[data-view]").forEach((btn) => btn.addEventListener("click", () => showView(btn.dataset.view)));
+  if (localStorage.getItem("share_side") === "files") showView("files");
+  showView("notepad"); // on phones; the side pane keeps the tab chosen above
 
   // -------------------------------------------------------------------------
   // Notes Rendering & Sync
@@ -643,14 +648,14 @@
 
   // A file another device is still sending. It can be saved already: the rest follows as it arrives.
   function arrivingCard(u) {
-    const pct = Math.floor((u.have / u.size) * 100);
+    const pct = ((u.have / u.size) * 100).toFixed(u.size > 2e8 ? 1 : 0);
     const stopped = Date.now() - u.seen > 20000;
     const el = card({
       kind: kindOf(u.name),
       title: u.name,
       meta: stopped
         ? `Stopped at ${pct}% of ${formatBytes(u.size)}. Send it again to continue.`
-        : `Arriving, ${pct}% of ${formatBytes(u.size)}`,
+        : `Arriving, ${pct}% · ${formatBytes(u.have)} of ${formatBytes(u.size)}`,
       buttons: stopped ? "" : saveLink(`/api/files/${u.id}`),
     });
     el.classList.toggle("stopped", stopped);
@@ -694,6 +699,15 @@
   const transfers = createTransfers({
     listEl: uploadProgressList,
     onPinNeeded: askForPin,
+    // Always in sight, also while writing a note or on another tab of the browser
+    onProgress({ count, pct, moving }) {
+      transferPill.hidden = !count;
+      document.body.classList.toggle("transferring", count > 0);
+      transferPill.querySelector("span").textContent = `${pct}%`;
+      transferPill.title = moving ? "Show transfers" : "Transfer stopped. Click to see why.";
+      transferPill.classList.toggle("stopped", !moving);
+      document.title = count ? `${pct}% · ShareNotes` : pageTitle;
+    },
     toast: showToast,
     formatBytes,
     escapeHtml,

@@ -5,10 +5,11 @@
  * the same file again after a reload continues where it stopped. Browsers allow about six
  * connections per site: four here leaves room for live sync and saving notes.
  */
-window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml, icon }) => {
+window.createTransfers = ({ listEl, onPinNeeded, onProgress, toast, formatBytes, escapeHtml, icon }) => {
   const STREAMS = 4;
   const PART = 2 * 1024 * 1024; // files up to this size go in one request
   const STALL_MS = 45000; // give up on a connection that moves nothing for this long
+  const READ_MS = 30000; // phones and cloud folders can be slow to hand over a piece of a file
   const FINISH_MS = 300000; // the host may need a while to flush a huge file to disk
   const MAX_TRIES = 8; // for errors reported by the host; network dropouts retry forever
 
@@ -50,6 +51,22 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
     constructor(status, message) {
       super(message || (status ? `Error ${status}` : "Network error"));
       this.status = status;
+    }
+  }
+
+  // Problems on this device also go to the host's log, the only place where they can be looked up later
+  const report = (text) =>
+    fetch("/api/report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) }).catch(() => {});
+
+  async function read(slice) {
+    let timer;
+    const late = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(Object.assign(new Error("reading takes too long"), { name: "Timeout" })), READ_MS);
+    });
+    try {
+      return await Promise.race([slice.arrayBuffer(), late]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -95,16 +112,17 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
     el.innerHTML = `
       ${icon(kind)}
       <div class="file-info">
-        <div class="file-name" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+        <div class="upload-title-row"><span class="file-name" title="${escapeHtml(title)}">${escapeHtml(title)}</span><b class="upload-pct">0%</b></div>
         <div class="upload-stat file-meta">Starting…</div>
       </div>
       <button class="btn btn-ghost" data-act="toggle">Pause</button>
       <button class="btn btn-icon danger" data-act="cancel" title="Cancel" aria-label="Cancel">${icon("x")}</button>
-      <div class="progress-track"><div class="progress-fill"></div></div>`;
+      <div class="progress-track"><div class="progress-fill"></div></div>
+      <div class="upload-files"></div>`;
     const batch = {
       kind, title, size, el,
       state: "run", // run | wait (retrying soon) | paused | failed | done | cancelled
-      todo: [], running: 0, live: new Set(), flight: new Map(),
+      todo: [], waiting: [], opening: false, running: 0, live: new Set(), flight: new Map(),
       sent: 0, fails: 0, failed: [], samples: [], started: performance.now(), moved: 0, wire: 0,
     };
     el.querySelector('[data-act="toggle"]').onclick = () => (batch.state === "paused" || batch.state === "failed" ? resume(batch) : pause(batch));
@@ -117,9 +135,9 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
 
   function pump() {
     while (active < STREAMS) {
-      const batch = batches.find((b) => b.state === "run" && b.todo.length);
+      const batch = batches.find((b) => b.state === "run" && (b.todo.length || (b.waiting.length && !b.opening)));
       if (!batch) return;
-      const task = batch.todo.shift();
+      const task = batch.todo.shift() || openNext(batch);
       active++;
       batch.running++;
       run(batch, task).finally(() => {
@@ -130,8 +148,18 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
     }
   }
 
+  // Large files go one after the other, so they finish one by one instead of all at the very end
+  function openNext(batch) {
+    const item = batch.waiting.shift();
+    const go = () => {
+      batch.opening = true;
+      return openSession(batch, item).finally(() => (batch.opening = false));
+    };
+    return { item, size: 0, go };
+  }
+
   function go(batch) {
-    if (batch.state === "run" && !batch.running && !batch.todo.length) settle(batch);
+    if (batch.state === "run" && !batch.running && !batch.todo.length && !batch.waiting.length) settle(batch);
     pump();
   }
 
@@ -150,14 +178,17 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
         pause(batch);
         return onPinNeeded();
       }
-      const network = err instanceof Failure && err.status === 0;
-      const hiccup = err.status === 422 || err.status === 500 || err.status === 429;
+      const local = !(err instanceof Failure); // this device could not read the file
+      if (local) report(`${batch.kind} of ${task.item.path}: ${err.name} ${err.message} (try ${(task.tries || 0) + 1})`);
+      batch.why = local ? "This device is slow to read the file, trying again…" : "Connection lost, trying again…";
+      const network = err.status === 0;
+      const hiccup = err.status === 422 || err.status === 500 || err.status === 429 || (local && (task.tries || 0) < 3);
       if (network || (hiccup && (task.tries = (task.tries || 0) + 1) < MAX_TRIES)) {
         retry();
         return backOff(batch);
       }
       // Stop working on this file, but carry on with the rest of the batch.
-      const reason = err instanceof Failure ? err.message : "cannot read the file (moved or changed?)";
+      const reason = local ? "cannot read the file (moved or changed?)" : err.message;
       batch.todo = batch.todo.filter((t) => t.item !== task.item);
       if (!batch.failed.some((f) => f.item === task.item)) batch.failed.push({ item: task.item, reason });
     } finally {
@@ -214,6 +245,7 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
     batches.splice(at, 1);
     batch.onClose?.();
     batch.el.remove();
+    tick();
     if (!batches.length) {
       clearInterval(ticker);
       ticker = null;
@@ -239,25 +271,58 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
     return `${Math.floor(seconds / 3600)} h ${Math.ceil((seconds % 3600) / 60)} min left`;
   }
 
+  // One decimal for big transfers: whole percents take so long that they look stuck
+  const percent = (part, whole) => (whole ? (Math.floor((part / whole) * 1000) / 10).toFixed(whole > 2e8 && part < whole ? 1 : 0) : 0);
+
+  // Several files sent together: a line for each, or just a count if there are many
+  function drawFiles(b) {
+    if (!(b.items?.length > 1)) return;
+    const box = b.el.querySelector(".upload-files");
+    if (b.items.length > 12) {
+      box.textContent = `${b.items.filter((i) => i.sent).length} of ${b.items.length} files sent`;
+      return;
+    }
+    if (!box.children.length) {
+      box.innerHTML = b.items.map((i) => `<div><span class="file-name" title="${escapeHtml(i.path)}">${escapeHtml(i.path)}</span><span></span><i></i></div>`).join("");
+    }
+    b.items.forEach((item, n) => {
+      let shown = item.counted || 0;
+      b.flight.forEach((bytes, task) => task.item === item && (shown += bytes));
+      const pct = percent(Math.min(shown, item.file.size), item.file.size);
+      const failed = b.failed.some((f) => f.item === item);
+      const [, stat, bar] = box.children[n].children;
+      stat.textContent = item.sent ? "Sent" : failed ? "Failed" : shown || item.session ? `${pct}%` : "Waiting";
+      bar.style.width = `${item.sent ? 100 : pct}%`;
+      box.children[n].className = item.sent ? "sent" : failed ? "failed" : "";
+    });
+  }
+
   function tick() {
     const now = performance.now();
+    const overall = { count: 0, shown: 0, size: 0, moving: false };
     for (const b of batches) {
       let flying = 0;
       b.flight.forEach((n) => (flying += n));
       const shown = Math.min(b.size, b.sent + flying);
-      const pct = b.size ? Math.floor((shown / b.size) * 100) : 0;
+      const pct = percent(shown, b.size);
+      if (b.state !== "done") {
+        overall.shown += shown;
+        overall.size += b.size;
+        overall.moving ||= b.state === "run";
+      }
       b.samples.push([now, b.moved + flying]);
       if (b.samples.length > 12) b.samples.shift();
       const [t0, n0] = b.samples[0];
       const speed = now > t0 ? Math.max(0, (b.moved + flying - n0) / ((now - t0) / 1000)) : 0;
 
       let text;
-      if (b.state === "run" && !b.running && !shown) text = `${formatBytes(b.size)} · Waiting for its turn`;
+      if (b.state === "run" && !b.running && !shown) text = b.kind === "upload" && b === batches.find((x) => x.state === "run") ? "Preparing…" : "Waiting for its turn";
       else if (b.state === "run") {
-        text = `${pct}% of ${formatBytes(b.size)}`;
+        text = `${formatBytes(shown)} of ${formatBytes(b.size)}`;
         if (speed > 0) text += ` · ${formatBytes(speed)}/s · ${formatEta((b.size - shown) / speed)}`;
-      } else if (b.state === "wait") text = `${pct}% · Connection lost, retrying…`;
-      else if (b.state === "paused") text = `${pct}% · Paused`;
+        else if (b.samples.length === 12) text += " · Nothing has moved for a few seconds";
+      } else if (b.state === "wait") text = b.why;
+      else if (b.state === "paused") text = `Paused at ${formatBytes(shown)} of ${formatBytes(b.size)}`;
       else if (b.state === "done") {
         text = `Done · ${formatBytes(b.moved / Math.max(0.1, (now - b.started) / 1000))}/s on average`;
       } else {
@@ -266,6 +331,8 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
       }
 
       b.el.dataset.state = b.state;
+      b.el.querySelector(".upload-pct").textContent = `${b.state === "done" ? 100 : pct}%`;
+      drawFiles(b);
       b.el.querySelector(".progress-fill").style.width = `${b.state === "done" ? 100 : pct}%`;
       const stat = b.el.querySelector(".upload-stat");
       stat.textContent = text;
@@ -273,7 +340,9 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
       const toggle = b.el.querySelector('[data-act="toggle"]');
       toggle.textContent = b.state === "paused" ? "Resume" : b.state === "failed" ? "Retry" : "Pause";
       toggle.hidden = b.state === "done";
+      if (b.state !== "done") overall.count++;
     }
+    onProgress({ ...overall, pct: percent(overall.shown, overall.size) });
   }
 
   // --- Uploads -----------------------------------------------------------------------------
@@ -291,12 +360,14 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
     batch.begin = (item) => {
       batch.sent -= item.counted || 0;
       item.counted = 0;
-      const count = (size) => (item.counted += size);
       if (item.file.size <= PART) {
         item.key ??= randomId();
-        batch.todo.push({ item, size: item.file.size, go: (p) => sendSmall(batch, item, p).then(() => count(item.file.size)) });
+        batch.todo.push({ item, size: item.file.size, go: (p) => sendSmall(batch, item, p).then(() => {
+          item.counted = item.file.size;
+          item.sent = true;
+        }) });
       } else {
-        batch.todo.push({ item, size: 0, go: () => openSession(batch, item, count) });
+        batch.waiting.push(item);
       }
     };
     batch.onCancel = () => {
@@ -311,7 +382,7 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
   }
 
   async function sendSmall(batch, item, onProgress) {
-    const body = await item.file.arrayBuffer();
+    const body = await read(item.file);
     await request(batch, "PUT", "/api/files", {
       body, onProgress,
       headers: {
@@ -323,7 +394,8 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
     });
   }
 
-  async function openSession(batch, item, count) {
+  async function openSession(batch, item) {
+    const count = (size) => (item.counted += size);
     const { file, path } = item;
     if (!item.key) {
       const key = `${device}|${path}|${file.size}|${file.lastModified}`;
@@ -337,10 +409,11 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
     const session = await request(batch, "POST", "/api/uploads", { body, headers: { "Content-Type": "application/json" } });
     if (session.file) {
       batch.sent += file.size;
+      item.sent = true;
       return count(file.size);
     }
     item.session = session.id;
-    item.shrinks = await shrinks(item);
+    item.shrinks = await shrinks(item).catch(() => false);
 
     const have = new Set(session.have);
     const step = session.part_size;
@@ -365,7 +438,7 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
   }
 
   async function sendPart(batch, item, n, slice, onProgress) {
-    const raw = await slice.arrayBuffer();
+    const raw = await read(slice);
     const headers = { "X-Crc32": crc32(raw), "Content-Type": "application/octet-stream" };
     const elapsed = (performance.now() - batch.started) / 1000;
     let body = raw;
@@ -387,8 +460,8 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
   // lost parts it had accepted: ask what is missing and send it, instead of claiming success.
   function partDone(batch, item, confirmed, count) {
     count();
-    item.confirmed ||= confirmed;
-    if (--item.left > 0 || item.confirmed) return;
+    item.sent ||= confirmed;
+    if (--item.left > 0 || item.sent) return;
     item.recheck = true;
     batch.begin(item);
   }
@@ -435,6 +508,15 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml,
     pump();
   }
 
+  // Phones freeze a page that is not on screen, and its uploads with it
+  let hiddenAt = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) hiddenAt = Date.now();
+    else if (batches.some((b) => b.state === "run" || b.state === "wait")) {
+      report(`page back after ${Math.round((Date.now() - hiddenAt) / 1000)} s in the background, with transfers running`);
+      batches.forEach(wake);
+    }
+  });
   window.addEventListener("online", () => batches.forEach(wake));
   window.addEventListener("beforeunload", (e) => {
     if (batches.some((b) => b.state !== "done")) e.preventDefault();

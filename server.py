@@ -618,6 +618,11 @@ class ShareServer:
                 await req.read(CHUNK_SIZE)
             return await req.send_json(200, {})
 
+        if route == "POST report":  # a page tells what went wrong on its device
+            text = str((await req.json()).get("text", ""))[:300]
+            print(f"[PAGE {time.strftime('%H:%M:%S')}] {req.ip}: {text!r}", file=sys.stderr, flush=True)
+            return await req.send_json(200, {})
+
         # --- Notes ---
         if route == "GET notes":
             return await req.send_json(200, {"notes": self.store.list_notes()})

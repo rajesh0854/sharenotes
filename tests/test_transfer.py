@@ -645,6 +645,9 @@ class Downloads(ServerCase):
         self.assertEqual(self.call("POST", "/api/speed", b"x" * 1_000_000)[0].status, 200)
         self.assertEqual(self.call("GET", "/api/speed?bytes=x")[0].status, 400)
 
+    def test_page_can_report_a_problem(self):
+        self.assertEqual(self.call("POST", "/api/report", json.dumps({"text": "x" * 5000}))[0].status, 200)
+
     def test_static_files_stay_inside_their_folder(self):
         self.assertEqual(self.call("GET", "/")[0].status, 200)
         for path in ("/../server.py", "/%2e%2e/server.py", "/nope"):
