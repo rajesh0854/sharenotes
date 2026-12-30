@@ -698,6 +698,12 @@ class ShareServer:
             return await self._handle_upload_start(req)
         if route == "PUT uploads/*/*":
             return await self._handle_upload_part(req, rest[0], rest[1])
+        if route == "GET uploads/*":  # which parts are here, or the finished file
+            up = self.uploads.active.get(rest[0])
+            rec = None if up else self.store.get_file(rest[0])
+            if not up and not rec:
+                raise HttpError(404, "Upload not found")
+            return await req.send_json(200, {"have": [n for n, d in enumerate(up.done) if d] if up else [], "file": rec})
         if route == "DELETE uploads/*":
             if not self.uploads.cancel(rest[0]):
                 raise HttpError(404, "Upload not found")

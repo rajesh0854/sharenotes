@@ -645,6 +645,17 @@ class Downloads(ServerCase):
         self.assertEqual(self.call("POST", "/api/speed", b"x" * 1_000_000)[0].status, 200)
         self.assertEqual(self.call("GET", "/api/speed?bytes=x")[0].status, 400)
 
+    def test_page_can_ask_which_parts_arrived(self):
+        data = os.urandom(3 * PART + 5)
+        up = self.call("POST", "/api/uploads", {"key": "ask", "name": "ask.bin", "size": len(data)})[1]
+        put = lambda n: self.call("PUT", f"/api/uploads/{up['id']}/{n}", data[n * PART : (n + 1) * PART])
+        put(2)
+        self.assertEqual(self.call("GET", f"/api/uploads/{up['id']}")[1], {"have": [2], "file": None})
+        for n in (0, 1, 3):
+            put(n)
+        self.assertEqual(self.call("GET", f"/api/uploads/{up['id']}")[1]["file"]["size"], len(data))
+        self.assertEqual(self.call("GET", "/api/uploads/nope")[0].status, 404)
+
     def test_page_can_report_a_problem(self):
         self.assertEqual(self.call("POST", "/api/report", json.dumps({"text": "x" * 5000}))[0].status, 200)
 
