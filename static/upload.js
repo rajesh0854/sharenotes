@@ -210,7 +210,9 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
   }
 
   function close(batch) {
-    batches.splice(batches.indexOf(batch), 1);
+    const at = batches.indexOf(batch);
+    if (at < 0) return; // already dismissed
+    batches.splice(at, 1);
     batch.onClose?.();
     batch.el.remove();
     if (!batches.length) {
@@ -327,13 +329,24 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
       item.key = openKeys.has(key) ? `${key}|${randomId()}` : key;
       openKeys.add(item.key);
     }
-    const body = JSON.stringify({ key: item.key, name: path, mime: file.type, size: file.size });
+    const body = JSON.stringify({
+      key: item.key, name: path, mime: file.type, size: file.size,
+      skip_existing: !!item.recheck,
+    });
     const session = await request(batch, "POST", "/api/uploads", { body, headers: { "Content-Type": "application/json" } });
+    if (session.file) {
+      batch.sent += file.size;
+      return count(file.size);
+    }
     item.session = session.id;
     item.shrinks = await shrinks(item);
 
     const have = new Set(session.have);
     const step = session.part_size;
+    if (have.size * step >= file.size) {
+      item.recheck = true; // the host is just finishing it: ask again shortly
+      throw new Failure(0);
+    }
     const tasks = [];
     for (let n = 0; n * step < file.size; n++) {
       const from = n * step;
@@ -342,9 +355,10 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
         batch.sent += size;
         count(size);
       } else {
-        tasks.push({ item, size, go: (p) => sendPart(batch, item, n, file.slice(from, from + size), p).then(() => count(size)) });
+        tasks.push({ item, size, go: (p) => sendPart(batch, item, n, file.slice(from, from + size), p).then((done) => partDone(batch, item, done, () => count(size))) });
       }
     }
+    item.left = tasks.length;
     if (have.size) toast(`Continuing ${path}`);
     batch.todo = tasks.concat(batch.todo);
   }
@@ -365,6 +379,17 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
     });
     batch.wire += body.byteLength;
     if (res?.file) item.session = null;
+    return !!res?.file;
+  }
+
+  // The host confirms the whole file with its last part. If that never came, the host crashed and
+  // lost parts it had accepted: ask what is missing and send it, instead of claiming success.
+  function partDone(batch, item, confirmed, count) {
+    count();
+    item.confirmed ||= confirmed;
+    if (--item.left > 0 || item.confirmed) return;
+    item.recheck = true;
+    batch.begin(item);
   }
 
   // --- Downloads ---------------------------------------------------------------------------

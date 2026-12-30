@@ -14,6 +14,7 @@ import argparse
 import collections
 import concurrent.futures
 import getpass
+import hashlib
 import http.client
 import json
 import mimetypes
@@ -230,8 +231,8 @@ class Transfer:
             try:
                 if name not in self.failed:
                     self._attempt(fn)
-            except (Refused, OSError) as exc:
-                self.failed[name] = str(exc)
+            except Exception as exc:  # whatever it was, report it and carry on with the other files
+                self.failed[name] = str(exc) or type(exc).__name__
             finally:
                 with self.lock:
                     self.busy -= 1
@@ -351,14 +352,15 @@ def send(host: Host, paths: list[str]) -> bool:
 
     def plan(path, name):
         info = os.stat(path)
-        key = f"{socket.gethostname()}|{path}|{info.st_size}|{info.st_mtime_ns}"
-        name = name.replace(os.sep, "/")
+        ident = f"{socket.gethostname()}|{info.st_size}|{info.st_mtime_ns}|{name}|".encode("utf-8", "surrogateescape")
+        key = hashlib.sha256(ident + os.fsencode(path)).hexdigest()
+        name = os.fsencode(name.replace(os.sep, "/")).decode("utf-8", "replace")
         mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
 
         def whole(count):
             with open(path, "rb") as f:
                 body = f.read()
-            quoted = {"X-File-Name": urllib.parse.quote(name), "X-Upload-Key": urllib.parse.quote(key)}
+            quoted = {"X-File-Name": urllib.parse.quote(name), "X-Upload-Key": key}
             put("/api/files", body, {**quoted, "Content-Type": mime}, count)
 
         def begin(_count):
@@ -368,6 +370,9 @@ def send(host: Host, paths: list[str]) -> bool:
                 return transfer.skip(info.st_size)
             step, have = session["part_size"], set(session["have"])
             parts = range((info.st_size + step - 1) // step)
+            state = {"left": len(parts) - len(have), "confirmed": False}
+            if not state["left"]:
+                raise Offline("the host is still finishing this file")
             transfer.skip(sum(min(step, info.st_size - n * step) for n in have))
             with open(path, "rb") as f:
                 sample = f.read(65536)
@@ -384,7 +389,15 @@ def send(host: Host, paths: list[str]) -> bool:
                     if shrinks and transfer.link_is_slow():
                         packer = zlib.compressobj(1, zlib.DEFLATED, 31)
                         packed = packer.compress(body) + packer.flush()
-                    put(f"/api/uploads/{session['id']}/{n}", body, {}, count, packed)
+                    answer = put(f"/api/uploads/{session['id']}/{n}", body, {}, count, packed)
+                    with transfer.lock:
+                        state["left"] -= 1
+                        state["confirmed"] |= bool(answer.get("file"))
+                        lost = not state["left"] and not state["confirmed"]
+                    if lost:
+                        # The host crashed and forgot parts it had accepted: send what is missing.
+                        transfer.skip(-info.st_size)
+                        transfer.add(name, begin, first=True)
 
                 return go
 
@@ -428,18 +441,28 @@ def pick(files: list[dict], wanted: str | None) -> list[dict]:
     sys.exit(f"No shared file matches \"{wanted}\".")
 
 
+def short(name: str) -> str:
+    """Fit a name into the 255 bytes a filesystem allows, leaving room for a " (2)"."""
+    if len(os.fsencode(name)) <= 240:
+        return name
+    stem, ext = os.path.splitext(name)
+    ext = ext if len(os.fsencode(ext)) <= 20 else ""
+    return stem.encode()[:200].decode("utf-8", "ignore") + ext
+
+
 def get(host: Host, wanted: str | None, folder: str) -> bool:
     host.unlock()
     chosen = pick(host.call("GET", "/api/files")["files"], wanted)
     transfer = Transfer(host, sum(f["size"] for f in chosen))
     saved = []
+    naming = threading.Lock()
 
     def plan(rec):
-        parts = [p for p in rec["name"].split("/") if p not in ("", ".", "..")]
+        parts = [short(p) for p in rec["name"].split("/") if p not in ("", ".", "..")]
         target = os.path.join(folder, *parts)
         os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
         # The file's id is in the temporary name, so only the same file is ever continued.
-        temp = f"{target}.{rec['id']}.part"
+        temp = os.path.join(os.path.dirname(target), f".{rec['id']}.part")
         notes = temp + ".json"
         try:
             with open(notes) as f:
@@ -457,9 +480,10 @@ def get(host: Host, wanted: str | None, folder: str) -> bool:
         def finish():
             stem, ext = os.path.splitext(target)
             final, n = target, 1
-            while os.path.exists(final):
-                final, n = f"{stem} ({n}){ext}", n + 1
-            os.replace(temp, final)
+            with naming:  # two files may want the same name at the same moment
+                while os.path.exists(final):
+                    final, n = f"{stem} ({n}){ext}", n + 1
+                os.replace(temp, final)
             if os.path.exists(notes):
                 os.remove(notes)
             saved.append(final)
@@ -498,7 +522,10 @@ def get(host: Host, wanted: str | None, folder: str) -> bool:
             finish()
 
     for rec in chosen:
-        plan(rec)
+        try:
+            plan(rec)
+        except OSError as exc:
+            transfer.failed[rec["name"]] = f"cannot write here: {exc.strerror}"
     print(f"Fetching {len(chosen)} {'file' if len(chosen) == 1 else 'files'} from {host.url}")
     ok = transfer.run()
     if saved:

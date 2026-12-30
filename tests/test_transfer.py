@@ -168,6 +168,17 @@ class Uploads(ServerCase):
             _, out = self.part(again, data, n)
         self.assertStored(out["file"], data)
 
+    def test_shared_files_named_part_survive_cleanup(self):
+        file = self.call("PUT", "/api/files", b"keep me", {"X-File-Name": "movie.mkv.part"})[1]["file"]
+        crumb = self.data / "files" / "0123456789ab.part"
+        crumb.write_bytes(b"left by a crash")
+        for path in self.data.glob("files/*"):
+            os.utime(path, (1, 1))
+        self.stop()
+        self.start()
+        self.assertEqual(self.call("GET", f"/api/files/{file['id']}")[1], b"keep me")
+        self.assertFalse(crumb.exists())
+
     def test_damaged_part_is_refused(self):
         data = os.urandom(PART + 10)
         s = self.open(data)
@@ -381,6 +392,48 @@ class Terminal(ServerCase):
         self.assertEqual(result[0][0], 0, result)
         self.assertStored(self.call("GET", "/api/files")[1]["files"][0], data)
 
+    def test_send_survives_a_crash_that_loses_parts(self):
+        data = os.urandom(PART * 150)
+        (self.work / "big.bin").write_bytes(data)
+        result = []
+        job = threading.Thread(target=lambda: result.append(self.notes("send", "big.bin")))
+        job.start()
+        while job.is_alive():
+            ups = self.call("GET", "/api/uploads")[1]["uploads"]
+            if ups and ups[0]["have"] > PART * 20:
+                break
+            time.sleep(0.002)
+        self.assertTrue(job.is_alive())
+        self.stop(signal.SIGKILL)
+        self.start()
+        job.join(60)
+        self.assertEqual(result[0][0], 0, result)
+        self.assertStored(self.call("GET", "/api/files")[1]["files"][0], data)
+
+    def test_same_file_alone_and_in_a_folder(self):
+        (self.work / "trip").mkdir()
+        (self.work / "trip" / "a.txt").write_text("a")
+        self.notes("send", "trip/a.txt")
+        self.notes("send", "trip")
+        self.stop()
+        self.start()
+        self.notes("send", "trip")  # remembered across a restart: no copies
+        names = sorted(f["name"] for f in self.call("GET", "/api/files")[1]["files"])
+        self.assertEqual(names, ["a.txt", "trip/a.txt"])
+
+    def test_awkward_names(self):
+        trip = self.work / "trip"
+        trip.mkdir()
+        for i in range(5):
+            Path(os.fsdecode(bytes(trip) + b"/bad\xff%d.txt" % i)).write_text("bad")
+        (trip / ("\u0c95" * 80 + ".txt")).write_text("long")
+        (trip / "z.txt").write_text("z")
+        code, out = self.notes("send", "trip")
+        self.assertEqual((code, len(self.call("GET", "/api/files")[1]["files"])), (0, 7), out)
+        self.call("PUT", "/api/files", b"longer", {"X-File-Name": "trip/" + "%E0%B2%95" * 150 + ".txt"})
+        code, out = self.notes("get", "trip", "-o", "back")
+        self.assertEqual((code, len(self.tree(self.work / "back"))), (0, 8), out)
+
     def test_errors_are_explained(self):
         self.assertIn("Nothing is shared yet", self.notes("get", "x")[1])
         code, out = self.notes("send", "missing.txt")
@@ -461,6 +514,19 @@ class MergeText(unittest.TestCase):
             ("gone", "", "gone"): "",
         }
         self.assertEqual(self.merge([list(c) for c in cases]), list(cases.values()))
+
+    def test_deletions_and_long_notes(self):
+        lines = [f"line {i}" for i in range(1, 8)]
+        mine = ["ONE", *lines[1:6], "SEVEN"]
+        theirs = lines[:3] + lines[4:]
+        long = [f"{i} text" if i % 3 else "" for i in range(3000)]
+        long_mine, long_theirs, both = long[:], long[:], long[:]
+        long_mine[5] = both[5] = "mine a"
+        long_mine[2500] = both[2500] = "mine b"
+        long_theirs[1201] = both[1201] = "theirs"
+        got = self.merge([["\n".join(x) for x in c] for c in ((lines, mine, theirs), (long, long_mine, long_theirs))])
+        self.assertEqual(got[0].split("\n"), ["ONE", "line 2", "line 3", "line 5", "line 6", "SEVEN"])
+        self.assertEqual(got[1].split("\n"), both)
 
     def test_edits_on_separate_lines_always_survive(self):
         rng = random.Random(1)

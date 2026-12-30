@@ -28,6 +28,32 @@ const mergeText = (() => {
     return base.slice(0, a.from) + a.text + base.slice(a.to, b.from) + b.text + base.slice(b.to);
   }
 
+  // For long texts: match only lines that occur once on each side, in the longest shared order.
+  function matchUnique(a, b, map, head, endA, endB) {
+    const places = (lines, end) => {
+      const at = new Map();
+      for (let i = head; i < end; i++) at.set(lines[i], at.has(lines[i]) ? -1 : i);
+      return at;
+    };
+    const inA = places(a, endA);
+    const inB = places(b, endB);
+    const piles = []; // piles[k]: the best end of an increasing run of length k + 1
+    for (const [line, i] of inA) {
+      const j = inB.get(line) ?? -1;
+      if (i < 0 || j < 0) continue;
+      let low = 0;
+      let high = piles.length;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        if (piles[mid].j < j) low = mid + 1;
+        else high = mid;
+      }
+      piles[low] = { i, j, before: piles[low - 1] };
+    }
+    for (let p = piles[piles.length - 1]; p; p = p.before) map[p.i] = p.j;
+    return map;
+  }
+
   // For every line of `a`, the index of the matching line in `b`, or -1.
   function matchLines(a, b) {
     const map = new Array(a.length).fill(-1);
@@ -38,7 +64,8 @@ const mergeText = (() => {
     while (endA > head && endB > head && a[endA - 1] === b[endB - 1]) map[--endA] = --endB;
     const n = endA - head;
     const m = endB - head;
-    if (!n || !m || n * m > 4e6) return map;
+    if (!n || !m) return map;
+    if (n * m > 4e6) return matchUnique(a, b, map, head, endA, endB);
     const width = m + 1;
     const best = new Uint32Array((n + 1) * width); // longest common subsequence
     for (let i = n - 1; i >= 0; i--) {
@@ -71,8 +98,10 @@ const mergeText = (() => {
       const B = b.slice(i, next);
       const M = m.slice(j, last ? m.length : inMine[next]);
       const T = t.slice(k, last ? t.length : inTheirs[next]);
-      if (same(M, T) || same(B, T) || !T.length) add(M);
-      else if (same(B, M) || !M.length) add(T);
+      if (same(M, T) || same(B, T)) add(M);
+      else if (same(B, M)) add(T);
+      else if (!T.length) add(M);
+      else if (!M.length) add(T);
       else if (!B.length) add(T), add(M);
       else {
         const joined = mergeStretch(B.join("\n"), M.join("\n"), T.join("\n"));

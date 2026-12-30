@@ -248,6 +248,8 @@
       return;
     }
     if (theirs.version <= note.version && !reload) return;
+    // Saved while the reload was under way: what it brought is older than what the host has now
+    if (theirs.version < note.version && note.savedAt > loadStarted) return;
     const merged = mergeText(note.base, note.content, theirs.content);
     note.version = theirs.version;
     note.base = theirs.content;
@@ -299,6 +301,7 @@
       });
       note.version = res.note.version;
       note.base = content;
+      note.savedAt = performance.now();
       note.offline = false;
     } catch (err) {
       if (err.status === 409) note.later = err.data.note;
@@ -309,7 +312,8 @@
     }
     note.saving = false;
     if (!composing) applyLater(note);
-    if (note.content !== note.base && notes.includes(note)) saveSoon(note, delay);
+    // With a remote edit waiting for the current word to end, saving again could only fail
+    if (note.content !== note.base && notes.includes(note) && !note.later) saveSoon(note, delay);
     showSyncStatus();
   }
 
@@ -330,8 +334,8 @@
   noteEditor.addEventListener("compositionstart", () => (composing = true));
   noteEditor.addEventListener("compositionend", () => {
     composing = false;
-    const note = notes.find((n) => n.id === activeNoteId);
-    if (note && !note.saving) setTimeout(() => applyLater(note)); // after the final input event
+    // After the final input event
+    setTimeout(() => notes.filter((n) => !n.saving).forEach(applyLater));
   });
 
   newTabBtn.addEventListener("click", async () => {
@@ -875,7 +879,9 @@
   document.addEventListener("visibilitychange", () => document.hidden || checkAlive());
   window.addEventListener("online", () => pinModal.classList.contains("hidden") && connect());
 
+  let loadStarted = 0;
   async function loadEverything() {
+    loadStarted = performance.now();
     const [info, notesRes, clipsRes, filesRes, uploadsRes] = await Promise.all([
       api("/api/info"),
       api("/api/notes"),

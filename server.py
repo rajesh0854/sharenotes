@@ -84,6 +84,8 @@ class Store:
                     sender TEXT NOT NULL DEFAULT '',
                     created_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS upload_keys (key TEXT PRIMARY KEY, file_id TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS upload_keys_file ON upload_keys (file_id);
                 """
             )
             cur = self.conn.execute("SELECT COUNT(*) AS c FROM notes")
@@ -214,7 +216,18 @@ class Store:
             except OSError:
                 pass
         with self.conn:
-            self.conn.executemany("DELETE FROM files WHERE id = ?", [(rec["id"],) for rec in records])
+            for sql in ("DELETE FROM files WHERE id = ?", "DELETE FROM upload_keys WHERE file_id = ?"):
+                self.conn.executemany(sql, [(rec["id"],) for rec in records])
+
+    # Which upload produced which file, so repeating an upload makes no copy
+    def remember_key(self, key: str, file_id: str):
+        if key:
+            with self.conn:
+                self.conn.execute("INSERT OR REPLACE INTO upload_keys VALUES (?, ?)", (key, file_id))
+
+    def file_for_key(self, key: str):
+        row = self.conn.execute("SELECT file_id FROM upload_keys WHERE key = ?", (key,)).fetchone()
+        return self.get_file(row["file_id"]) if row else None
 
     def storage_stats(self):
         row = self.conn.execute("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS total_bytes FROM files").fetchone()
@@ -329,9 +342,13 @@ def sanitize_filename(name: str) -> str:
     return name[:180] or "unnamed_file"
 
 
+def clean_text(text: str) -> str:
+    return text.encode("utf-8", "replace").decode()  # no broken characters: SQLite refuses them
+
+
 def clean_path(name: str) -> str:
     """A display name that may keep its folders ("photos/trip/a.jpg") but can never leave them."""
-    parts = [p.strip() for p in name.replace("\\", "/").split("/")]
+    parts = [p.strip() for p in clean_text(name).replace("\\", "/").split("/")]
     parts = [sanitize_filename(p) for p in parts if p not in ("", ".", "..")]
     return "/".join(parts[-20:]) or "unnamed_file"
 
@@ -510,14 +527,13 @@ class ShareServer:
         self.guard = PinGuard(port)
         self.uploads = Uploads(self.store.conn, FILES_DIR, self._file_ready, self._upload_changed)
         self.connections: set[asyncio.StreamWriter] = set()
-        self.recent_keys: dict[str, str] = {}  # upload key -> id of the finished file
 
     def _file_ready(self, up) -> dict:
         """Register a finished upload and tell every device about it."""
         rec = self.store.get_file(up.id) or self.store.add_file(
             up.id, up.name, up.stored_name, up.size, up.mime, up.sender
         )
-        self._remember(up.key, up.id)
+        self.store.remember_key(up.key, up.id)
         self.hub.broadcast("file_added", {"file": rec, "storage": self.store.storage_stats()})
         return rec
 
@@ -526,16 +542,6 @@ class ShareServer:
             self.hub.broadcast("upload_gone", {"id": up.id})
         else:
             self.hub.broadcast("upload", {"upload": up.public()})
-
-    def _remember(self, key: str, file_id: str):
-        if key:
-            self.recent_keys[key] = file_id
-            if len(self.recent_keys) > 20000:
-                del self.recent_keys[next(iter(self.recent_keys))]
-
-    def _known_file(self, key: str) -> dict | None:
-        """The file this upload already produced, so repeating it makes no copy."""
-        return self.store.get_file(self.recent_keys.get(key, "")) if key else None
 
     async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self.connections.add(writer)
@@ -757,8 +763,8 @@ class ShareServer:
         if not isinstance(size, int) or size <= 0:
             raise HttpError(400, "File size required")
         name = clean_path(str(data.get("name", "")))
-        key = str(data.get("key", ""))[:1000]
-        if data.get("skip_existing") and (known := self._known_file(key)):
+        key = clean_text(str(data.get("key", "")))[:1000]
+        if data.get("skip_existing") and (known := self.store.file_for_key(key)):
             return await req.send_json(200, {"file": known})
         up, _ = self.uploads.start(
             key, name, clean_mime(str(data.get("mime", "")), name), size, req.ip
@@ -788,7 +794,7 @@ class ShareServer:
         if "content-length" not in req.headers:
             raise HttpError(411, "Content-Length header required")
         key = urllib.parse.unquote(req.headers.get("x-upload-key", ""))[:1000]
-        if known := self._known_file(key):
+        if known := self.store.file_for_key(key):
             return await req.send_json(201, {"file": known})
 
         size = req.unread
@@ -816,7 +822,7 @@ class ShareServer:
             temp.unlink(missing_ok=True)
 
         rec = self.store.add_file(file_id, name, stored_name, size, mime, sender)
-        self._remember(key, file_id)
+        self.store.remember_key(key, file_id)
         self.hub.broadcast("file_added", {"file": rec, "storage": self.store.storage_stats()})
         await req.send_json(201, {"file": rec})
 
@@ -1025,6 +1031,11 @@ def main():
     if args.print_ips:
         print("\n".join(detect_lan_ips()))
         return
+    if os.environ.get("SHARE_DETACH"):
+        try:
+            os.setsid()  # Ctrl+C in the terminal that started us is not meant for us
+        except OSError:
+            pass
     asyncio.run(run_server(args.host, args.port))
 
 

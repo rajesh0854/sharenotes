@@ -9,6 +9,7 @@ were in flight. Progress is saved in SQLite, so uploads also survive a server re
 import asyncio
 import errno
 import os
+import re
 import shutil
 import time
 import uuid
@@ -132,7 +133,8 @@ class Uploads:
         for up in [u for u in self.active.values() if now - u.updated_at > EXPIRE_AFTER]:
             self.cancel(up.id)
         for path in self.files_dir.glob("*.part"):
-            if path.stem not in self.active and now - path.stat().st_mtime > 600:
+            ours = re.fullmatch(r"[0-9a-f]{12}", path.stem)  # not a shared "movie.mkv.part"
+            if ours and path.stem not in self.active and now - path.stat().st_mtime > 600:
                 path.unlink(missing_ok=True)
 
     def check_space(self, size: int):
@@ -233,13 +235,13 @@ class Uploads:
 
     async def _finish(self, up: Upload) -> dict:
         up.state = "finishing"
-        self._write_progress(up, bytes(up.done))
         try:
             await asyncio.to_thread(_fsync, up.path)
         except OSError as exc:
             raise disk_error(exc)
         if up.state == "cancelled":
             raise HttpError(404, "Upload was cancelled")
+        self._write_progress(up, bytes(up.done))  # only now is "complete" true on disk
         return self._register(up)
 
     def _register(self, up: Upload) -> dict:

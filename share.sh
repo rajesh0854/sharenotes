@@ -100,7 +100,7 @@ do_start() {
   rm -f "$PID_FILE"
   echo "Starting ShareNotes on ${HOST}:${port}..."
 
-  SHARE_HOST="$HOST" SHARE_PORT="$port" SHARE_PIN="$pin" \
+  SHARE_DETACH=1 SHARE_HOST="$HOST" SHARE_PORT="$port" SHARE_PIN="$pin" \
     nohup python3 "$SERVER_PY" --host "$HOST" --port "$port" >> "$LOG_FILE" 2>&1 &
   local pid=$!
   echo "$pid" > "$PID_FILE"
@@ -164,7 +164,8 @@ do_stop() {
   echo "Stopping ShareNotes (PID $pid)..."
   kill -TERM "$pid" 2>/dev/null || true
 
-  for _ in {1..20}; do
+  # Usually instant; a slow disk may need a while to save half-finished uploads
+  for _ in {1..100}; do
     if ! kill -0 "$pid" 2>/dev/null; then
       break
     fi
@@ -354,7 +355,10 @@ do_tune() {
 }
 
 turbo_off() {
-  trap - INT TERM HUP EXIT
+  # Must finish even when the terminal window is gone and printing fails
+  set +e
+  trap - INT TERM EXIT
+  trap '' HUP PIPE
   echo
   echo "Turbo off, restoring your Wi-Fi..."
   nmcli connection delete "$TURBO_CON" >/dev/null 2>&1 || true
