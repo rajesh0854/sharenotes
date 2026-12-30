@@ -266,6 +266,74 @@ class DiskSpace(unittest.TestCase):
             self.assertEqual((ups.active, os.listdir(tmp)), ({}, []))
 
 
+class Terminal(ServerCase):
+    """find_notes.py send / get against a real server."""
+
+    def notes(self, *args):
+        cmd = [sys.executable, "-B", str(ROOT / "find_notes.py"), "--url", f"http://127.0.0.1:{self.port}", *args]
+        proc = subprocess.Popen(cmd, cwd=self.work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        out = proc.communicate(timeout=60)[0]
+        return proc.returncode, out
+
+    def setUp(self):
+        super().setUp()
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.work = Path(work.name)
+
+    def tree(self, root):
+        return {str(p.relative_to(root)): sha(p.read_bytes()) for p in root.rglob("*") if p.is_file()}
+
+    def test_folder_round_trip(self):
+        trip = self.work / "trip"
+        (trip / "day 1").mkdir(parents=True)
+        (trip / "film.bin").write_bytes(os.urandom(PART * 4 + 7))
+        (trip / "day 1" / "\u0c95\u0ca8\u0ccd\u0ca8\u0ca1.txt").write_text("hello")
+        (trip / "empty").touch()
+        self.assertEqual(self.notes("send", "trip")[0], 0)
+        self.assertEqual(self.notes("send", "trip")[0], 0)  # repeating makes no copies
+        self.assertEqual(len(self.call("GET", "/api/files")[1]["files"]), 3)
+        code, out = self.notes("get", "trip", "-o", "back")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.tree(self.work / "back" / "trip"), self.tree(trip))
+
+    def test_get_never_overwrites(self):
+        (self.work / "a.txt").write_text("one")
+        self.notes("send", "a.txt")
+        self.assertEqual(self.notes("get", "a.txt")[0], 0)
+        self.assertEqual((self.work / "a (1).txt").read_text(), "one")
+
+    def test_send_continues_while_the_server_restarts(self):
+        data = os.urandom(PART * 60)
+        (self.work / "big.bin").write_bytes(data)
+        result = []
+        job = threading.Thread(target=lambda: result.append(self.notes("send", "big.bin")))
+        job.start()
+        while not self.call("GET", "/api/uploads")[1]["uploads"] and job.is_alive():
+            time.sleep(0.005)
+        self.stop()
+        time.sleep(0.5)
+        self.start()
+        job.join(60)
+        self.assertEqual(result[0][0], 0, result)
+        self.assertStored(self.call("GET", "/api/files")[1]["files"][0], data)
+
+    def test_errors_are_explained(self):
+        self.assertIn("Nothing is shared yet", self.notes("get", "x")[1])
+        code, out = self.notes("send", "missing.txt")
+        self.assertEqual((code, "Not a file or folder" in out), (1, True))
+
+
+class CleanNames(unittest.TestCase):
+    def test_paths_cannot_escape(self):
+        import server
+
+        self.assertEqual(server.clean_path("photos/trip/a.jpg"), "photos/trip/a.jpg")
+        self.assertEqual(server.clean_path("../../etc/passwd"), "etc/passwd")
+        self.assertEqual(server.clean_path("C:\\x\\..\\b.txt"), "C_/x/b.txt")
+        self.assertEqual(server.clean_path("/.."), "unnamed_file")
+
+
 class LanAddresses(unittest.TestCase):
     def test_cable_comes_first(self):
         import server
@@ -315,6 +383,7 @@ class Downloads(ServerCase):
         self.assertEqual(self.call("PUT", "/api/uploads/nope/0", b"x" * PART, conn=conn)[0].status, 404)
         self.assertEqual(self.call("GET", self.url, conn=conn)[1], self.blob)
         self.assertIs(conn.sock, sock)
+        conn.close()
 
     def test_speed_endpoints(self):
         self.assertEqual(len(self.call("GET", "/api/speed?bytes=1000000")[1]), 1_000_000)

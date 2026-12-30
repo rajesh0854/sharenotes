@@ -295,6 +295,13 @@ def sanitize_filename(name: str) -> str:
     return name[:180] or "unnamed_file"
 
 
+def clean_path(name: str) -> str:
+    """A display name that may keep its folders ("photos/trip/a.jpg") but can never leave them."""
+    parts = [p.strip() for p in name.replace("\\", "/").split("/")]
+    parts = [sanitize_filename(p) for p in parts if p not in ("", ".", "..")]
+    return "/".join(parts[-20:]) or "unnamed_file"
+
+
 def clean_mime(mime: str, name: str) -> str:
     mime = (mime or "").split(";")[0].strip().lower()
     if not re.fullmatch(r"[\w.+-]+/[\w.+-]+", mime) or mime == "application/octet-stream":
@@ -446,15 +453,26 @@ class ShareServer:
         self.hub = EventHub()
         self.uploads = Uploads(self.store.conn, FILES_DIR, self._file_ready)
         self.connections: set[asyncio.StreamWriter] = set()
-        self.recent_keys: dict[str, str] = {}  # small-upload retry key -> file id
+        self.recent_keys: dict[str, str] = {}  # upload key -> id of the finished file
 
     def _file_ready(self, up) -> dict:
         """Register a finished upload and tell every device about it."""
         rec = self.store.get_file(up.id) or self.store.add_file(
             up.id, up.name, up.stored_name, up.size, up.mime, up.sender
         )
+        self._remember(up.key, up.id)
         self.hub.broadcast("file_added", {"file": rec, "storage": self.store.storage_stats()})
         return rec
+
+    def _remember(self, key: str, file_id: str):
+        if key:
+            self.recent_keys[key] = file_id
+            if len(self.recent_keys) > 20000:
+                del self.recent_keys[next(iter(self.recent_keys))]
+
+    def _known_file(self, key: str) -> dict | None:
+        """The file this upload already produced, so repeating it makes no copy."""
+        return self.store.get_file(self.recent_keys.get(key, "")) if key else None
 
     def _check_pin(self, req: Request) -> bool:
         if not SHARE_PIN:
@@ -655,9 +673,12 @@ class ShareServer:
         size = data.get("size")
         if not isinstance(size, int) or size <= 0:
             raise HttpError(400, "File size required")
-        name = sanitize_filename(str(data.get("name", "")))
+        name = clean_path(str(data.get("name", "")))
+        key = str(data.get("key", ""))[:1000]
+        if data.get("skip_existing") and (known := self._known_file(key)):
+            return await req.send_json(200, {"file": known})
         up, _ = self.uploads.start(
-            str(data.get("key", ""))[:400], name, clean_mime(str(data.get("mime", "")), name), size, req.ip
+            key, name, clean_mime(str(data.get("mime", "")), name), size, req.ip
         )
         have = [n for n in range(up.parts) if up.done[n]]
         await req.send_json(200, {"id": up.id, "part_size": PART_SIZE, "have": have})
@@ -683,13 +704,12 @@ class ShareServer:
         """Whole file in one request: used for small files and by curl."""
         if "content-length" not in req.headers:
             raise HttpError(411, "Content-Length header required")
-        retry_key = req.headers.get("x-upload-key", "")
-        known = self.store.get_file(self.recent_keys.get(retry_key, ""))
-        if retry_key and known:
+        key = urllib.parse.unquote(req.headers.get("x-upload-key", ""))[:1000]
+        if known := self._known_file(key):
             return await req.send_json(201, {"file": known})
 
         size = req.unread
-        name = sanitize_filename(urllib.parse.unquote(req.headers.get("x-file-name", "upload.bin")))
+        name = clean_path(urllib.parse.unquote(req.headers.get("x-file-name", "upload.bin")))
         mime = clean_mime(req.headers.get("content-type", ""), name)
         sender = urllib.parse.unquote(req.headers.get("x-sender", req.ip))
         self.uploads.check_space(size)
@@ -713,10 +733,7 @@ class ShareServer:
             temp.unlink(missing_ok=True)
 
         rec = self.store.add_file(file_id, name, stored_name, size, mime, sender)
-        if retry_key:
-            self.recent_keys[retry_key] = file_id
-            if len(self.recent_keys) > 2000:
-                del self.recent_keys[next(iter(self.recent_keys))]
+        self._remember(key, file_id)
         self.hub.broadcast("file_added", {"file": rec, "storage": self.store.storage_stats()})
         await req.send_json(201, {"file": rec})
 
