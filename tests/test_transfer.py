@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import random
+import shutil
 import signal
 import socket
 import subprocess
@@ -244,6 +245,7 @@ class DiskSpace(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             conn = sqlite3.connect(":memory:")
+            self.addCleanup(conn.close)
             conn.row_factory = sqlite3.Row
             ups = transfer.Uploads(conn, Path(tmp), lambda up: {})
             usage = namedtuple("usage", "total used free")
@@ -258,6 +260,7 @@ class DiskSpace(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             conn = sqlite3.connect(":memory:")
+            self.addCleanup(conn.close)
             conn.row_factory = sqlite3.Row
             ups = transfer.Uploads(conn, Path(tmp), lambda up: {})
             up, _ = ups.start("a", "a", "x/y", 600, "")
@@ -324,6 +327,126 @@ class Terminal(ServerCase):
         self.assertEqual((code, "Not a file or folder" in out), (1, True))
 
 
+class Notes(ServerCase):
+    def save(self, content, version=None, client="a", note="main"):
+        body = {"content": content, "client_id": client}
+        if version is not None:
+            body["base_version"] = version
+        res, out = self.call("PUT", f"/api/notes/{note}", body)
+        return res.status, out
+
+    def listen(self, client):
+        s = socket.create_connection(("127.0.0.1", self.port))
+        self.addCleanup(s.close)
+        s.sendall(f"GET /api/events?client={client} HTTP/1.1\r\n\r\n".encode())
+        s.settimeout(0.5)
+        time.sleep(0.2)
+        s.recv(65536)
+        return s
+
+    def heard(self, s):
+        try:
+            return s.recv(65536).decode()
+        except TimeoutError:
+            return ""
+
+    def test_conflicting_save_is_refused_with_the_current_text(self):
+        self.assertEqual(self.save("one", 1), (200, {"note": mock.ANY}))
+        status, out = self.save("two", 1, "b")
+        self.assertEqual((status, out["note"]["content"], out["note"]["version"]), (409, "one", 2))
+        self.assertEqual(self.save("one", 1, "b")[0], 200)  # same text: a repeated save is no conflict
+        self.assertEqual(self.save("two", 2, "b")[1]["note"]["version"], 3)
+        self.assertEqual(self.save("no version, as curl would")[0], 200)
+
+    def test_typing_is_not_sent_back_to_the_typist(self):
+        a, b = self.listen("a"), self.listen("b")
+        self.heard(a)
+        self.save("hello", 1, "a")
+        self.assertIn("hello", self.heard(b))
+        self.assertNotIn("hello", self.heard(a))
+        self.call("PUT", "/api/notes/main", {"title": "Renamed"})
+        self.assertIn("Renamed", self.heard(a) + self.heard(b))
+
+    def test_leaving_is_noticed_at_once(self):
+        a, b = self.listen("a"), self.listen("b")
+        self.heard(a)
+        b.close()
+        self.assertIn('"count":1', self.heard(a))
+
+    def test_other_websites_are_refused(self):
+        for origin, status in (("http://evil.example", 403), (f"http://127.0.0.1:{self.port}", 201)):
+            res, _ = self.call("POST", "/api/clips", {"content": "x"}, {"Origin": origin})
+            self.assertEqual(res.status, status)
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class MergeText(unittest.TestCase):
+    def merge(self, cases):
+        script = f"const m=require({json.dumps(str(ROOT / 'static' / 'merge.js'))});" + (
+            "console.log(JSON.stringify(JSON.parse(require('fs').readFileSync(0)).map(c=>m(...c))))"
+        )
+        out = subprocess.run(["node", "-e", script], input=json.dumps(cases), capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def test_known_cases(self):
+        cases = {
+            ("a b c", "a b c", "a X c"): "a X c",
+            ("a b c", "A b c", "a b C"): "A b C",
+            ("log", "log mine", "log theirs"): "log theirs mine",
+            ("log", "log hel", "log hello"): "log hello",  # a save whose answer got lost
+            ("word", "ward", "wird"): "ward",
+            ("1\n2\n3\n4\n5", "1\n2\nmine\n4\n5", "one\n2\n3\n4\nfive"): "one\n2\nmine\n4\nfive",
+            ("1\n2\n3\n4\n5", "1\n3\n4\nm\n5", "1\n2\n3\nt\n4\n5\n6"): "1\n3\nt\n4\nm\n5\n6",
+            ("", "mine", ""): "mine",
+            ("gone", "", "gone"): "",
+        }
+        self.assertEqual(self.merge([list(c) for c in cases]), list(cases.values()))
+
+    def test_edits_on_separate_lines_always_survive(self):
+        rng = random.Random(1)
+        cases, wanted = [], []
+        for _ in range(400):
+            base = [rng.choice(["", "x", "same", f"line {i}"]) for i in range(rng.randrange(6, 30))]
+            mine, theirs, both = base[:], base[:], base[:]
+            for at in range(0, len(base), 3):  # untouched lines in between
+                side = rng.choice([mine, theirs, None])
+                if side is not None:
+                    side[at] = both[at] = f"edit {rng.random()}"
+            cases.append(["\n".join(x) for x in (base, mine, theirs)])
+            wanted.append(both)
+        for (base, mine, theirs), got, both in zip(cases, self.merge(cases), wanted):
+            for line in both:
+                if line.startswith("edit"):
+                    self.assertIn(line, got.split("\n"), (base, mine, theirs))
+
+
+class Pin(ServerCase):
+    pin = "4821"
+
+    def test_cookie_and_header(self):
+        self.assertEqual(self.call("GET", "/api/files")[0].status, 401)
+        self.assertEqual(self.call("GET", "/api/files?pin=4821")[0].status, 401)  # never in a URL
+        self.assertEqual(self.call("GET", "/api/files", headers={"X-Share-Pin": "4821"})[0].status, 200)
+        self.assertEqual(self.call("POST", "/api/login", {"pin": "0000"})[0].status, 401)
+        res, _ = self.call("POST", "/api/login", {"pin": "4821"})
+        cookie = res.headers["Set-Cookie"]
+        self.assertIn("HttpOnly", cookie)
+        self.assertNotIn("4821", cookie)
+        cookie = {"Cookie": "other=1; " + cookie.split(";")[0]}
+        self.assertEqual(self.call("GET", "/api/files", headers=cookie)[0].status, 200)
+        self.stop()
+        self.start()
+        self.assertEqual(self.call("GET", "/api/files", headers=cookie)[0].status, 200)
+        self.assertEqual((self.data / "secret").stat().st_mode & 0o777, 0o600)
+
+    def test_guessing_is_slowed_down(self):
+        cookie = {"Cookie": self.call("POST", "/api/login", {"pin": "4821"})[0].headers["Set-Cookie"].split(";")[0]}
+        tries = [self.call("POST", "/api/login", {"pin": str(i)})[0].status for i in range(8)]
+        self.assertEqual(tries, [401] * 5 + [429] * 3)
+        self.assertEqual(self.call("POST", "/api/login", {"pin": "4821"})[0].status, 429)
+        self.assertEqual(self.call("GET", "/api/files", headers=cookie)[0].status, 200)  # already in
+
+
 class CleanNames(unittest.TestCase):
     def test_paths_cannot_escape(self):
         import server
@@ -373,6 +496,12 @@ class Downloads(ServerCase):
         etag = self.call("GET", self.url)[0].headers["ETag"]
         self.assertEqual(self.get(Range="bytes=5-9", If_Range=etag), (206, self.blob[5:10]))
         self.assertEqual(self.get(Range="bytes=5-9", If_Range='"other"'), (200, self.blob))
+
+    def test_shared_pages_cannot_run_scripts(self):
+        page = self.call("PUT", "/api/files", b"<script>1</script>", {"X-File-Name": "a.html"})[1]["file"]
+        head = self.call("GET", f"/api/files/{page['id']}?inline=1")[0].headers
+        self.assertIn("sandbox", head["Content-Security-Policy"])
+        self.assertIn("attachment", self.call("GET", f"/api/files/{page['id']}")[0].headers["Content-Disposition"])
 
     def test_connection_is_reused(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)

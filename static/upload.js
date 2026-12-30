@@ -5,7 +5,7 @@
  * the same file again after a reload continues where it stopped. Browsers allow about six
  * connections per site: four here leaves room for live sync and saving notes.
  */
-window.createTransfers = ({ listEl, authHeaders, onPinNeeded, toast, formatBytes, escapeHtml }) => {
+window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml }) => {
   const STREAMS = 4;
   const PART = 2 * 1024 * 1024; // files up to this size go in one request
   const STALL_MS = 45000; // give up on a connection that moves nothing for this long
@@ -54,7 +54,7 @@ window.createTransfers = ({ listEl, authHeaders, onPinNeeded, toast, formatBytes
       };
       xhr.open(method, url);
       xhr.responseType = type;
-      for (const [k, v] of Object.entries(authHeaders(headers))) xhr.setRequestHeader(k, v);
+      for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
       if (body) {
         xhr.upload.onprogress = moved;
         xhr.upload.onload = () => alive(FINISH_MS);
@@ -281,7 +281,7 @@ window.createTransfers = ({ listEl, authHeaders, onPinNeeded, toast, formatBytes
     };
     batch.onCancel = () => {
       for (const { session } of items) {
-        if (session) fetch(`/api/uploads/${session}`, { method: "DELETE", headers: authHeaders() }).catch(() => {});
+        if (session) fetch(`/api/uploads/${session}`, { method: "DELETE" }).catch(() => {});
       }
     };
     batch.onClose = () => items.forEach((item) => openKeys.delete(item.key));

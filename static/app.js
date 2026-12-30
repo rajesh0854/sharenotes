@@ -1,6 +1,5 @@
 (() => {
   const clientId = Math.random().toString(36).slice(2, 10);
-  let pin = localStorage.getItem("share_pin") || "";
   let notes = [];
   let activeNoteId = localStorage.getItem("share_active_note") || "main";
   let clips = [];
@@ -8,8 +7,7 @@
   let lanUrl = window.location.origin;
   let onHost = false;
   let eventSource = null;
-  let saveTimer = null;
-  let isRemoteApplying = false;
+  let composing = false; // an input method (Kannada, Hindi, Japanese…) is mid-word
 
   // DOM Elements
   const $ = (id) => document.getElementById(id);
@@ -116,35 +114,21 @@
     }
   }
 
-  function authHeaders(extra = {}) {
-    const h = { ...extra };
-    if (pin) h["X-Share-Pin"] = pin;
-    return h;
-  }
-
-  function pinQuery(prefix = "?") {
-    return pin ? `${prefix}pin=${encodeURIComponent(pin)}` : "";
-  }
-
   function askForPin() {
     pinModal.classList.remove("hidden");
     pinInput.focus();
   }
 
-  async function api(path, opts = {}) {
+  async function api(path, { method = "GET", body } = {}) {
     const res = await fetch(path, {
-      ...opts,
-      headers: authHeaders(opts.headers || {}),
+      method,
+      body: body && JSON.stringify(body),
+      headers: body ? { "Content-Type": "application/json" } : {},
     });
-    if (res.status === 401) {
-      askForPin();
-      throw new Error("PIN_REQUIRED");
-    }
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `HTTP ${res.status}`);
-    }
-    return res.json();
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) return data;
+    if (res.status === 401 && data.pin_required) askForPin();
+    throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status, data });
   }
 
   // Theme
@@ -223,11 +207,7 @@
       tab.addEventListener("dblclick", () => {
         const nextTitle = prompt("Rename tab:", n.title);
         if (nextTitle && nextTitle.trim() && nextTitle.trim() !== n.title) {
-          api(`/api/notes/${n.id}`, {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ title: nextTitle.trim(), client_id: clientId }),
-          }).catch(() => {});
+          api(`/api/notes/${n.id}`, { method: "PUT", body: { title: nextTitle.trim() } }).catch(() => {});
         }
       });
 
@@ -239,46 +219,121 @@
     activeNoteId = id;
     localStorage.setItem("share_active_note", id);
     const note = notes.find((n) => n.id === id);
-    isRemoteApplying = true;
     noteEditor.value = note ? note.content : "";
-    isRemoteApplying = false;
     updateEditorStats();
     renderTabs();
   }
 
+  // Each note remembers `base`, the text the host is known to have at `version`. Whatever
+  // differs from it still has to be saved, and remote edits are merged against it.
+  function receiveNote(theirs, reload = false) {
+    const note = notes.find((n) => n.id === theirs.id);
+    if (!note) {
+      notes.push({ ...theirs, base: theirs.content });
+      if (!reload) renderTabs(); // a reload draws the tabs once, at the end
+      return;
+    }
+    if (note.title !== theirs.title) {
+      note.title = theirs.title;
+      if (!reload) renderTabs();
+    }
+    if (note.saving || (composing && note.id === activeNoteId)) {
+      if (!note.later || theirs.version > note.later.version) note.later = theirs;
+      return;
+    }
+    if (theirs.version <= note.version && !reload) return;
+    const merged = mergeText(note.base, note.content, theirs.content);
+    note.version = theirs.version;
+    note.base = theirs.content;
+    if (merged !== note.content) {
+      note.content = merged;
+      if (note.id === activeNoteId) replaceEditorText(merged);
+    }
+    if (note.content !== note.base) saveSoon(note);
+  }
+
+  function applyLater(note) {
+    const later = note.later;
+    note.later = null;
+    if (later) receiveNote(later);
+  }
+
+  // Change the text without moving the cursor away from the words it was next to.
+  function replaceEditorText(text) {
+    const old = noteEditor.value;
+    const max = Math.min(old.length, text.length);
+    let head = 0;
+    while (head < max && old[head] === text[head]) head++;
+    let tail = 0;
+    while (tail < max - head && old[old.length - 1 - tail] === text[text.length - 1 - tail]) tail++;
+    const move = (at) => (at <= head ? at : at >= old.length - tail ? at + text.length - old.length : head);
+    const [start, end, scroll] = [move(noteEditor.selectionStart), move(noteEditor.selectionEnd), noteEditor.scrollTop];
+    noteEditor.value = text;
+    noteEditor.setSelectionRange(start, end);
+    noteEditor.scrollTop = scroll;
+    updateEditorStats();
+  }
+
+  function saveSoon(note, delay = 180) {
+    clearTimeout(note.timer);
+    note.timer = setTimeout(() => saveNote(note), delay);
+    showSyncStatus();
+  }
+
+  async function saveNote(note) {
+    clearTimeout(note.timer);
+    if (note.saving || note.content === note.base) return showSyncStatus();
+    note.saving = true;
+    const content = note.content;
+    let delay = 0;
+    try {
+      const res = await api(`/api/notes/${note.id}`, {
+        method: "PUT",
+        body: { content, base_version: note.version, client_id: clientId },
+      });
+      note.version = res.note.version;
+      note.base = content;
+      note.offline = false;
+    } catch (err) {
+      if (err.status === 409) note.later = err.data.note;
+      else {
+        note.offline = true;
+        delay = 3000;
+      }
+    }
+    note.saving = false;
+    if (!composing) applyLater(note);
+    if (note.content !== note.base && notes.includes(note)) saveSoon(note, delay);
+    showSyncStatus();
+  }
+
+  function showSyncStatus() {
+    const unsaved = notes.filter((n) => n.content !== n.base);
+    const offline = unsaved.some((n) => n.offline);
+    syncStatus.textContent = offline ? "Offline, will retry" : unsaved.length ? "Syncing…" : "Synced";
+    syncStatus.classList.toggle("syncing", unsaved.length > 0);
+  }
+
   noteEditor.addEventListener("input", () => {
-    if (isRemoteApplying) return;
     updateEditorStats();
     const note = notes.find((n) => n.id === activeNoteId);
-    if (note) note.content = noteEditor.value;
-    syncStatus.textContent = "Syncing…";
-    syncStatus.classList.add("syncing");
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
-      try {
-        await api(`/api/notes/${activeNoteId}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ content: noteEditor.value, client_id: clientId }),
-        });
-        syncStatus.textContent = "Synced";
-        syncStatus.classList.remove("syncing");
-      } catch {
-        syncStatus.textContent = "Offline";
-      }
-    }, 180);
+    if (!note) return;
+    note.content = noteEditor.value;
+    saveSoon(note);
+  });
+  noteEditor.addEventListener("compositionstart", () => (composing = true));
+  noteEditor.addEventListener("compositionend", () => {
+    composing = false;
+    const note = notes.find((n) => n.id === activeNoteId);
+    if (note && !note.saving) setTimeout(() => applyLater(note)); // after the final input event
   });
 
   newTabBtn.addEventListener("click", async () => {
     const title = prompt("New tab name:", `Note ${notes.length + 1}`);
     if (!title || !title.trim()) return;
     try {
-      const res = await api("/api/notes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: title.trim(), content: "", client_id: clientId }),
-      });
-      if (!notes.find((n) => n.id === res.note.id)) notes.push(res.note);
+      const res = await api("/api/notes", { method: "POST", body: { title: title.trim(), content: "" } });
+      receiveNote(res.note);
       selectNote(res.note.id);
     } catch (e) {
       showToast("Could not create tab");
@@ -341,12 +396,9 @@
     if (!content) return;
     clipInput.value = "";
     try {
-      await api("/api/clips", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content }),
-      });
+      await api("/api/clips", { method: "POST", body: { content } });
     } catch {
+      if (!clipInput.value) clipInput.value = content; // give the text back
       showToast("Failed to send clip");
     }
   }
@@ -383,7 +435,7 @@
     files.forEach((f) => {
       const card = document.createElement("div");
       card.className = "file-card";
-      const dlUrl = `/api/files/${f.id}${pinQuery("?")}`;
+      const dlUrl = `/api/files/${f.id}`;
       const canPreview = f.mime.startsWith("image/") || (f.mime.startsWith("text/") && f.size < 512 * 1024);
 
       card.innerHTML = `
@@ -416,16 +468,17 @@
 
   async function openPreview(file) {
     previewTitle.textContent = file.name;
-    previewDownload.href = `/api/files/${file.id}${pinQuery("?")}`;
+    previewDownload.href = `/api/files/${file.id}`;
     previewBody.innerHTML = `<span class="muted-meta">Loading preview…</span>`;
     previewModal.classList.remove("hidden");
 
-    const inlineUrl = `/api/files/${file.id}?inline=1${pinQuery("&")}`;
+    const inlineUrl = `/api/files/${file.id}?inline=1`;
     if (file.mime.startsWith("image/")) {
       previewBody.innerHTML = `<img src="${inlineUrl}" alt="${escapeHtml(file.name)}" />`;
     } else {
       try {
-        const res = await fetch(inlineUrl, { headers: authHeaders() });
+        const res = await fetch(inlineUrl);
+        if (!res.ok) throw new Error();
         const text = await res.text();
         const pre = document.createElement("pre");
         pre.textContent = text;
@@ -442,7 +495,6 @@
 
   const transfers = createTransfers({
     listEl: uploadProgressList,
-    authHeaders,
     onPinNeeded: askForPin,
     toast: showToast,
     formatBytes,
@@ -488,7 +540,7 @@
 
   async function testSpeed() {
     const call = async (url, opts = {}) => {
-      const res = await fetch(url, { ...opts, headers: authHeaders() });
+      const res = await fetch(url, opts);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.arrayBuffer();
     };
@@ -582,16 +634,18 @@
   qrModal.querySelector(".modal-backdrop").addEventListener("click", () => qrModal.classList.add("hidden"));
   qrCopyBtn.addEventListener("click", () => copyText(lanUrl, `Copied ${lanUrl}`));
 
-  // PIN Unlock
+  // PIN Unlock: the host answers with a cookie, so the PIN itself is never stored or put in a URL
+  localStorage.removeItem("share_pin");
   pinSubmit.addEventListener("click", async () => {
-    pin = pinInput.value.trim();
-    localStorage.setItem("share_pin", pin);
     pinError.classList.add("hidden");
     try {
-      await bootstrap();
+      await api("/api/login", { method: "POST", body: { pin: pinInput.value.trim() } });
+      pinInput.value = "";
       pinModal.classList.add("hidden");
+      connect();
       transfers.resumePaused();
-    } catch {
+    } catch (err) {
+      pinError.textContent = err.status ? err.message : "Cannot reach the host";
       pinError.classList.remove("hidden");
     }
   });
@@ -602,126 +656,131 @@
   // -------------------------------------------------------------------------
   // SSE Live Sync
   // -------------------------------------------------------------------------
-  function connectSSE() {
-    if (eventSource) eventSource.close();
-    eventSource = new EventSource(`/api/events${pinQuery("?")}`);
-
-    eventSource.onopen = () => {
-      connBadge.className = "badge badge-online";
-      transfers.retryNow();
-    };
-
-    eventSource.onerror = () => {
-      connBadge.className = "badge badge-offline";
-      peerCount.textContent = "Reconnecting…";
-    };
-
-    eventSource.addEventListener("peers", (e) => {
-      const { count } = JSON.parse(e.data);
-      connBadge.className = "badge badge-online";
+  const live = {
+    ping() {},
+    peers({ count }) {
       peerCount.textContent = `${count} ${count === 1 ? "device" : "devices"} online`;
-    });
-
-    eventSource.addEventListener("note_created", (e) => {
-      const { note } = JSON.parse(e.data);
-      if (!notes.find((n) => n.id === note.id)) {
-        notes.push(note);
-        renderTabs();
-      }
-    });
-
-    eventSource.addEventListener("note_updated", (e) => {
-      const { note, client_id } = JSON.parse(e.data);
-      const idx = notes.findIndex((n) => n.id === note.id);
-      if (idx >= 0) notes[idx] = note;
-      else notes.push(note);
-
-      renderTabs();
-      if (note.id === activeNoteId && client_id !== clientId) {
-        const start = noteEditor.selectionStart;
-        const end = noteEditor.selectionEnd;
-        isRemoteApplying = true;
-        noteEditor.value = note.content;
-        noteEditor.setSelectionRange(Math.min(start, note.content.length), Math.min(end, note.content.length));
-        isRemoteApplying = false;
-        updateEditorStats();
-      }
-    });
-
-    eventSource.addEventListener("note_deleted", (e) => {
-      const { id } = JSON.parse(e.data);
+    },
+    note_created: ({ note }) => receiveNote(note),
+    note_updated: ({ note }) => receiveNote(note),
+    note_deleted({ id }) {
       notes = notes.filter((n) => n.id !== id);
       if (activeNoteId === id) selectNote("main");
       else renderTabs();
-    });
-
-    eventSource.addEventListener("clip_created", (e) => {
-      const { clip } = JSON.parse(e.data);
-      if (!clips.find((c) => c.id === clip.id)) {
-        clips.unshift(clip);
-        renderClips();
-      }
-    });
-
-    eventSource.addEventListener("clip_deleted", (e) => {
-      const { id } = JSON.parse(e.data);
+      showSyncStatus();
+    },
+    clip_created({ clip }) {
+      if (clips.some((c) => c.id === clip.id)) return;
+      clips.unshift(clip);
+      renderClips();
+    },
+    clip_deleted({ id }) {
       clips = clips.filter((c) => c.id !== id);
       renderClips();
-    });
-
-    eventSource.addEventListener("clips_cleared", () => {
+    },
+    clips_cleared() {
       clips = [];
       renderClips();
-    });
-
-    eventSource.addEventListener("file_added", (e) => {
-      const { file, storage } = JSON.parse(e.data);
-      if (!files.find((f) => f.id === file.id)) {
-        files.unshift(file);
-      }
+    },
+    file_added({ file, storage }) {
+      if (!files.some((f) => f.id === file.id)) files.unshift(file);
       renderFiles(storage);
-    });
-
-    eventSource.addEventListener("file_deleted", (e) => {
-      const { id, storage } = JSON.parse(e.data);
+    },
+    file_deleted({ id, storage }) {
       files = files.filter((f) => f.id !== id);
       renderFiles(storage);
-    });
-
-    eventSource.addEventListener("files_cleared", (e) => {
-      const { storage } = JSON.parse(e.data);
+    },
+    files_cleared({ storage }) {
       files = [];
       renderFiles(storage);
-    });
+    },
+  };
+
+  let backlog = null; // events that arrive while the full state is loading
+  let lastEvent = 0;
+  let reconnectTimer = null;
+
+  // Every (re)connection loads the full state, so nothing missed while away stays missing.
+  function connect() {
+    clearTimeout(reconnectTimer);
+    eventSource?.close();
+    const source = (eventSource = new EventSource(`/api/events?client=${clientId}`));
+    lastEvent = Date.now();
+    for (const [name, handle] of Object.entries(live)) {
+      source.addEventListener(name, (e) => {
+        lastEvent = Date.now();
+        const data = JSON.parse(e.data);
+        if (backlog) backlog.push([handle, data]);
+        else handle(data);
+      });
+    }
+    source.onopen = async () => {
+      connBadge.className = "badge badge-online";
+      backlog = [];
+      try {
+        await loadEverything();
+      } catch (err) {
+        backlog = null;
+        if (source === eventSource) reconnect(err.status === 401 ? null : 2000);
+        return;
+      }
+      const missed = backlog || [];
+      backlog = null;
+      missed.forEach(([handle, data]) => handle(data));
+      notes.filter((n) => n.content !== n.base).forEach((n) => saveSoon(n, 0));
+      transfers.retryNow();
+    };
+    source.onerror = async () => {
+      if (source !== eventSource) return;
+      connBadge.className = "badge badge-offline";
+      peerCount.textContent = "Reconnecting…";
+      if (source.readyState !== EventSource.CLOSED) return; // the browser retries on its own
+      const refused = await api("/api/info").then(() => false, (err) => err.status === 401);
+      if (source === eventSource) reconnect(refused ? null : 2000);
+    };
   }
 
-  // Initial Load
-  async function bootstrap() {
+  function reconnect(delay) {
+    eventSource?.close();
+    clearTimeout(reconnectTimer);
+    if (delay !== null) reconnectTimer = setTimeout(connect, delay); // null: waiting for the PIN
+  }
+
+  // The host pings every 20 s. Silence means a dead connection, typically after sleep.
+  function checkAlive() {
+    if (eventSource?.readyState === EventSource.OPEN && Date.now() - lastEvent > 45000) connect();
+  }
+  setInterval(checkAlive, 10000);
+  document.addEventListener("visibilitychange", () => document.hidden || checkAlive());
+  window.addEventListener("online", () => pinModal.classList.contains("hidden") && connect());
+
+  async function loadEverything() {
     const [info, notesRes, clipsRes, filesRes] = await Promise.all([
       api("/api/info"),
       api("/api/notes"),
       api("/api/clips"),
       api("/api/files"),
     ]);
-
-    if (info.urls && info.urls.length > 0) {
-      lanUrl = info.urls[0];
-      lanUrlText.textContent = lanUrl.replace(/^https?:\/\//, "");
-      qrUrlLabel.textContent = lanUrl;
-    }
+    lanUrl = info.urls[0];
+    lanUrlText.textContent = lanUrl.replace(/^https?:\/\//, "");
+    qrUrlLabel.textContent = lanUrl;
     onHost = info.on_host;
-    if (info.qr_svg) {
-      qrContainer.innerHTML = info.qr_svg;
-    }
-    notes = notesRes.notes || [];
-    clips = clipsRes.clips || [];
-    files = filesRes.files || [];
+    if (info.qr_svg) qrContainer.innerHTML = info.qr_svg;
 
-    selectNote(activeNoteId);
+    const first = !notes.length;
+    notes = notes.filter((n) => notesRes.notes.some((r) => r.id === n.id));
+    notesRes.notes.forEach((note) => receiveNote(note, true));
+    if (first || !notes.some((n) => n.id === activeNoteId)) {
+      selectNote(notes.some((n) => n.id === activeNoteId) ? activeNoteId : "main");
+    } else {
+      renderTabs();
+    }
+    clips = clipsRes.clips;
+    files = filesRes.files;
     renderClips();
     renderFiles(filesRes.storage);
-    connectSSE();
+    showSyncStatus();
   }
 
-  bootstrap().catch(() => {});
+  connect();
 })();

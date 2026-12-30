@@ -7,10 +7,12 @@ Built on Python 3.14 asyncio + sqlite3 (WAL) + Server-Sent Events (SSE).
 import argparse
 import asyncio
 import datetime
+import hmac
 import json
 import mimetypes
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -122,10 +124,16 @@ class Store:
             )
         return self.get_note(note_id)
 
-    def update_note(self, note_id: str, title: str | None = None, content: str | None = None):
+    def update_note(
+        self, note_id: str, title: str | None = None, content: str | None = None, base_version: int | None = None
+    ):
         existing = self.get_note(note_id)
         if not existing:
             return None
+        if title is None and content == existing["content"]:
+            return existing
+        if content is not None and base_version is not None and base_version != existing["version"]:
+            raise HttpError(409, "Someone else changed this note", note=existing)
         new_title = existing["title"] if title is None else (title.strip()[:80] or existing["title"])
         new_content = existing["content"] if content is None else content
         new_ver = existing["version"] + 1
@@ -229,28 +237,65 @@ class Store:
 # ---------------------------------------------------------------------------
 class EventHub:
     def __init__(self):
-        self.clients: set[asyncio.Queue] = set()
+        self.clients: dict[asyncio.Queue, tuple[str, asyncio.StreamWriter]] = {}
 
-    def subscribe(self) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=128)
-        self.clients.add(q)
+    def subscribe(self, client_id: str, writer: asyncio.StreamWriter) -> asyncio.Queue:
+        q: asyncio.Queue = asyncio.Queue(maxsize=1000)
+        self.clients[q] = (client_id, writer)
         self.broadcast("peers", {"count": len(self.clients)})
         return q
 
     def unsubscribe(self, q: asyncio.Queue):
-        self.clients.discard(q)
+        self.clients.pop(q, None)
         self.broadcast("peers", {"count": len(self.clients)})
 
-    def broadcast(self, event: str, data: dict):
+    def broadcast(self, event: str, data: dict, skip: str = ""):
         payload = f"event: {event}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n".encode("utf-8")
-        dead = []
-        for q in list(self.clients):
+        for q, (client_id, writer) in list(self.clients.items()):
+            if skip and client_id == skip:
+                continue
             try:
                 q.put_nowait(payload)
             except asyncio.QueueFull:
-                dead.append(q)
-        for q in dead:
-            self.clients.discard(q)
+                # Too far behind: hang up. The page reconnects by itself and reloads everything.
+                self.clients.pop(q, None)
+                writer.transport.abort()
+
+
+class PinGuard:
+    """Checks the PIN and slows down guessing: five free tries, then ever longer waits."""
+
+    def __init__(self, port: int):
+        self.cookie = f"sharenotes_{port}"
+        self.failures: dict[str, tuple[int, float]] = {}
+        self.token = ""
+        if SHARE_PIN:
+            path = DATA_DIR / "secret"
+            if not path.exists():
+                with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "w") as f:
+                    f.write(secrets.token_hex(32))
+            self.token = hmac.new(path.read_bytes(), SHARE_PIN.encode(), "sha256").hexdigest()
+
+    def try_pin(self, ip: str, pin: str) -> bool:
+        count, wait_until = self.failures.get(ip, (0, 0.0))
+        wait = wait_until - time.monotonic()
+        if wait > 0:
+            raise HttpError(429, f"Too many wrong PINs. Try again in {int(wait) + 1} s")
+        if hmac.compare_digest(pin.encode(), SHARE_PIN.encode()):
+            self.failures.pop(ip, None)
+            return True
+        count += 1
+        pause = min(300, 5 * 2 ** (count - 5)) if count >= 5 else 0
+        self.failures[ip] = (count, time.monotonic() + pause)
+        return False
+
+    def allows(self, headers: dict[str, str], ip: str) -> bool:
+        if not SHARE_PIN:
+            return True
+        found = re.search(rf"(?:^|;)\s*{self.cookie}=([0-9a-f]+)", headers.get("cookie", ""))
+        if found and hmac.compare_digest(found[1], self.token):
+            return True
+        return "x-share-pin" in headers and self.try_pin(ip, headers["x-share-pin"])
 
 
 # ---------------------------------------------------------------------------
@@ -315,11 +360,14 @@ HTTP_STATUS = {
     206: "Partial Content",
     400: "Bad Request",
     401: "Unauthorized",
+    403: "Forbidden",
     404: "Not Found",
+    409: "Conflict",
     411: "Length Required",
     413: "Payload Too Large",
     416: "Range Not Satisfiable",
     422: "Unprocessable Content",
+    429: "Too Many Requests",
     500: "Internal Server Error",
     507: "Insufficient Storage",
 }
@@ -451,6 +499,7 @@ class ShareServer:
         self.port = port
         self.store = Store(DB_PATH)
         self.hub = EventHub()
+        self.guard = PinGuard(port)
         self.uploads = Uploads(self.store.conn, FILES_DIR, self._file_ready)
         self.connections: set[asyncio.StreamWriter] = set()
         self.recent_keys: dict[str, str] = {}  # upload key -> id of the finished file
@@ -473,12 +522,6 @@ class ShareServer:
     def _known_file(self, key: str) -> dict | None:
         """The file this upload already produced, so repeating it makes no copy."""
         return self.store.get_file(self.recent_keys.get(key, "")) if key else None
-
-    def _check_pin(self, req: Request) -> bool:
-        if not SHARE_PIN:
-            return True
-        supplied = req.headers.get("x-share-pin", "") or (req.query.get("pin", [""])[0])
-        return supplied == SHARE_PIN
 
     async def handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self.connections.add(writer)
@@ -525,8 +568,19 @@ class ShareServer:
         if method == "GET" and path == "/api/health":
             return await req.send_json(200, {"status": "ok", "uptime": round(time.time() - START_TIME, 1)})
 
+        # Other websites open in the same browser must not reach this server
+        origin = req.headers.get("origin", "")
+        if origin and method != "GET" and urllib.parse.urlsplit(origin).netloc != req.headers.get("host"):
+            raise HttpError(403, "Request came from another site")
+
+        if method == "POST" and path == "/api/login":
+            if SHARE_PIN and not self.guard.try_pin(req.ip, str((await req.json()).get("pin", ""))):
+                raise HttpError(401, "Incorrect PIN")
+            cookie = f"{self.guard.cookie}={self.guard.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=7776000"
+            return await req.send(200, b"{}", "application/json", Set_Cookie=cookie)
+
         # Auth check for all other /api/* routes
-        if not self._check_pin(req):
+        if not self.guard.allows(req.headers, req.ip):
             raise HttpError(401, "PIN required", pin_required=True)
 
         kind, *rest = path[len("/api/") :].strip("/").split("/")
@@ -554,10 +608,16 @@ class ShareServer:
             return await req.send_json(201, {"note": note})
         if route == "PUT notes/*":
             data = await req.json()
-            note = self.store.update_note(rest[0], data.get("title"), data.get("content"))
+            client, title = str(data.get("client_id", "")), data.get("title")
+            note = self.store.update_note(rest[0], title, data.get("content"), data.get("base_version"))
             if not note:
                 raise HttpError(404, "Note not found")
-            self.hub.broadcast("note_updated", {"note": note, "client_id": data.get("client_id", "")})
+            # The device that typed it already has the text; a new title goes to everyone.
+            self.hub.broadcast(
+                "note_updated", {"note": note, "client_id": client}, skip=client if title is None else ""
+            )
+            if "base_version" in data:
+                note = {k: v for k, v in note.items() if k != "content"}
             return await req.send_json(200, {"note": note})
         if route == "DELETE notes/*":
             if not self.store.delete_note(rest[0]):
@@ -656,16 +716,21 @@ class ShareServer:
         req.keep = False
         await req.start(200, {"Content-Type": "text/event-stream", "Cache-Control": "no-cache"})
         writer = req.writer
-        q = self.hub.subscribe()
+        q = self.hub.subscribe(req.query.get("client", [""])[0], writer)
+        gone = asyncio.create_task(req.reader.read(1))  # ends as soon as the browser hangs up
         try:
-            while True:
-                try:
-                    msg = await asyncio.wait_for(q.get(), timeout=20.0)
-                except asyncio.TimeoutError:
-                    msg = b": ping\n\n"
-                writer.write(msg)
+            while not gone.done():
+                message = asyncio.create_task(q.get())
+                await asyncio.wait({message, gone}, timeout=20.0, return_when=asyncio.FIRST_COMPLETED)
+                if message.done():
+                    writer.write(message.result())
+                else:
+                    message.cancel()
+                    writer.write(b"event: ping\ndata: {}\n\n")
                 await writer.drain()
         finally:
+            gone.cancel()
+            await asyncio.gather(gone, return_exceptions=True)
             self.hub.unsubscribe(q)
 
     async def _handle_upload_start(self, req: Request):
@@ -771,6 +836,9 @@ class ShareServer:
             "Content-Disposition": f"{'inline' if inline else 'attachment'}; "
             f"filename=\"{name.encode('ascii', 'replace').decode()}\"; filename*=UTF-8''{urllib.parse.quote(name)}",
         }
+        headers["X-Content-Type-Options"] = "nosniff"
+        if inline:  # a shared HTML or SVG file must not run scripts as part of this page
+            headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'"
         if status == 206:
             headers["Content-Range"] = f"bytes {start}-{end}/{size}"
         await req.start(status, headers)
