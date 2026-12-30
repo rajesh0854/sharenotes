@@ -243,3 +243,23 @@ def make_svg(text: str, border: int = 4) -> str:
         f'<rect width="{total}" height="{total}" fill="#ffffff"/>'
         f'<g fill="#000000">{"".join(rects)}</g></svg>'
     )
+
+
+def make_text(text: str, border: int = 2) -> str:
+    """The same code for a terminal: two rows per line, black on white in any colour theme."""
+    ver, align, codewords = _encode_data(text.encode("utf-8"))
+    matrix = _build_matrix(ver, align, codewords)
+    size = len(matrix) + border * 2
+    grid = [[0] * size for _ in range(size + 1)]
+    for r, row in enumerate(matrix):
+        for c, val in enumerate(row):
+            grid[r + border][c + border] = 1 if val else 0
+    blocks = {(0, 0): " ", (1, 0): "\u2580", (0, 1): "\u2584", (1, 1): "\u2588"}
+    lines = ("".join(blocks[pair] for pair in zip(grid[r], grid[r + 1])) for r in range(0, size, 2))
+    return "\n".join(f"\x1b[30;107m{line}\x1b[0m" for line in lines)
+
+
+if __name__ == "__main__":
+    import sys
+
+    print(make_text(sys.argv[1]))

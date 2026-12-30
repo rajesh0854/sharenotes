@@ -116,8 +116,12 @@
 
         <div class="files-header">
           <span class="muted-meta">Available on all devices</span>
-          <button id="clear-files-btn" class="btn-ghost btn-xs danger-text">Delete All</button>
+          <div class="btn-row">
+            <button id="speed-btn" class="btn-ghost btn-xs" title="Measure the link between this device and the host">Test speed</button>
+            <button id="clear-files-btn" class="btn-ghost btn-xs danger-text">Delete All</button>
+          </div>
         </div>
+        <div id="speed-result" class="speed-result" role="status" hidden></div>
         <div id="files-list" class="scroll-list"></div>
       </div>
     </aside>

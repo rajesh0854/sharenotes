@@ -6,6 +6,7 @@
   let clips = [];
   let files = [];
   let lanUrl = window.location.origin;
+  let onHost = false;
   let eventSource = null;
   let saveTimer = null;
   let isRemoteApplying = false;
@@ -46,6 +47,8 @@
   const storageMeta = $("storage-meta");
   const uploadProgressList = $("upload-progress-list");
   const clearFilesBtn = $("clear-files-btn");
+  const speedBtn = $("speed-btn");
+  const speedResult = $("speed-result");
   const filesList = $("files-list");
   const filesCount = $("files-count");
   const mobFilesCnt = $("mob-files-cnt");
@@ -465,6 +468,67 @@
     }
   });
 
+  // Speed test: four streams for a few seconds each way, like a real transfer
+  async function measure(send) {
+    const start = performance.now();
+    const until = start + 4000;
+    let bytes = 0;
+    const worker = async () => {
+      let size = 128 * 1024;
+      while (performance.now() < until) {
+        const t = performance.now();
+        await send(size);
+        bytes += size;
+        if (performance.now() - t < 300) size = Math.min(size * 2, 8 * 1024 * 1024);
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    return bytes / ((performance.now() - start) / 1000);
+  }
+
+  async function testSpeed() {
+    const call = async (url, opts = {}) => {
+      const res = await fetch(url, { ...opts, headers: authHeaders() });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.arrayBuffer();
+    };
+    const say = (text) => (speedResult.textContent = text);
+    speedBtn.disabled = true;
+    speedResult.hidden = false;
+    try {
+      say("Checking delay…");
+      const delays = [];
+      for (let i = 0; i < 7; i++) {
+        const t = performance.now();
+        await call("/api/health");
+        delays.push(performance.now() - t);
+      }
+      const delay = delays.sort((a, b) => a - b)[3];
+      say("Testing upload…");
+      const junk = crypto.getRandomValues(new Uint8Array(65536));
+      const blob = new Blob(Array(128).fill(junk));
+      const up = await measure((n) => call("/api/speed", { method: "POST", body: blob.slice(0, n) }));
+      say("Testing download…");
+      const down = await measure((n) => call(`/api/speed?bytes=${n}`));
+
+      const slow = Math.min(up, down) / 1e6;
+      const advice = onHost
+        ? "This is the host itself, so it says nothing about your Wi-Fi. Open this page on the other device to test the link."
+        : slow >= 40 ? "Excellent link."
+        : slow >= 10 ? "Good link."
+        : slow >= 3 ? "Fair. Moving either device closer to the router should help."
+        : "Weak link. Move closer to the router or use a cable, and run ./share.sh doctor on the host.";
+      const secs = 1e9 / Math.min(up, down);
+      const time = secs < 90 ? `${Math.ceil(secs)} seconds` : `${Math.round(secs / 60)} minutes`;
+      say(`Upload ${formatBytes(up)}/s · Download ${formatBytes(down)}/s · Delay ${Math.round(delay)} ms. ` +
+        `${advice}${onHost ? "" : ` A 1 GB file takes up to ${time}.`}`);
+    } catch {
+      say("The test was interrupted. Check the connection and try again.");
+    }
+    speedBtn.disabled = false;
+  }
+  speedBtn.addEventListener("click", testSpeed);
+
   // Global Drag & Drop
   let dragDepth = 0;
   window.addEventListener("dragenter", (e) => {
@@ -645,6 +709,7 @@
       lanUrlText.textContent = lanUrl.replace(/^https?:\/\//, "");
       qrUrlLabel.textContent = lanUrl;
     }
+    onHost = info.on_host;
     if (info.qr_svg) {
       qrContainer.innerHTML = info.qr_svg;
     }

@@ -266,6 +266,22 @@ class DiskSpace(unittest.TestCase):
             self.assertEqual((ups.active, os.listdir(tmp)), ({}, []))
 
 
+class LanAddresses(unittest.TestCase):
+    def test_cable_comes_first(self):
+        import server
+
+        listing = (
+            "2: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\\       valid_lft forever\n"
+            "3: wlan0    inet 192.168.1.5/24 brd 192.168.1.255 scope global wlan0\\       valid_lft forever\n"
+            "4: eth0@if7    inet 192.168.1.9/24 brd 192.168.1.255 scope global eth0\\       valid_lft forever\n"
+        )
+        ranks = {"eth0": 0, "wlan0": 1, "docker0": 2}
+        with mock.patch("subprocess.check_output", return_value=listing), mock.patch.object(
+            server, "_link_rank", ranks.get
+        ):
+            self.assertEqual(server.detect_lan_ips(), ["192.168.1.9", "192.168.1.5", "172.17.0.1"])
+
+
 class Downloads(ServerCase):
     def setUp(self):
         super().setUp()
@@ -299,6 +315,11 @@ class Downloads(ServerCase):
         self.assertEqual(self.call("PUT", "/api/uploads/nope/0", b"x" * PART, conn=conn)[0].status, 404)
         self.assertEqual(self.call("GET", self.url, conn=conn)[1], self.blob)
         self.assertIs(conn.sock, sock)
+
+    def test_speed_endpoints(self):
+        self.assertEqual(len(self.call("GET", "/api/speed?bytes=1000000")[1]), 1_000_000)
+        self.assertEqual(self.call("POST", "/api/speed", b"x" * 1_000_000)[0].status, 200)
+        self.assertEqual(self.call("GET", "/api/speed?bytes=x")[0].status, 400)
 
     def test_static_files_stay_inside_their_folder(self):
         self.assertEqual(self.call("GET", "/")[0].status, 200)

@@ -530,6 +530,15 @@ html, body {
   justify-content: space-between;
 }
 
+.speed-result {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
 .file-card {
   background: var(--bg);
   border: 1px solid var(--border);

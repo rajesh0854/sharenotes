@@ -11,6 +11,7 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import signal
 import socket
 import sqlite3
@@ -37,6 +38,7 @@ IDLE_TIMEOUT = 75  # seconds an unused connection stays open
 BODY_TIMEOUT = 60  # seconds an upload may stall before it is dropped
 SHARE_PIN = os.environ.get("SHARE_PIN", "").strip()
 START_TIME = time.time()
+SPEED_BLOCK = os.urandom(CHUNK_SIZE)  # random, so nothing on the way can compress it
 
 
 # ---------------------------------------------------------------------------
@@ -254,40 +256,37 @@ class EventHub:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+def _link_rank(iface: str) -> int:
+    """Cable first, then Wi-Fi, then virtual networks such as Docker or a VPN."""
+    sysfs = Path("/sys/class/net") / iface
+    if not (sysfs / "device").exists():
+        return 2
+    return 1 if (sysfs / "wireless").exists() else 0
+
+
 def detect_lan_ips() -> list[str]:
-    ips: list[str] = []
-    # Method 1: ip command (Linux)
+    """This computer's LAN addresses, fastest kind of link first."""
+    found: list[tuple[int, str]] = []
     try:
         out = subprocess.check_output(
-            ["/usr/sbin/ip", "-4", "-o", "addr", "show", "scope", "global"],
+            [shutil.which("ip") or "/usr/sbin/ip", "-4", "-o", "addr", "show", "scope", "global"],
             text=True,
             stderr=subprocess.DEVNULL,
             timeout=2,
         )
-        for line in out.splitlines():
-            m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)/", line)
-            if m:
-                ip = m.group(1)
-                if not ip.startswith("127.") and ip not in ips:
-                    ips.append(ip)
+        for iface, ip in re.findall(r"^\d+:\s+([^\s@]+)\S*\s+inet\s+([\d.]+)", out, re.M):
+            found.append((_link_rank(iface), ip))
     except Exception:
         pass
-
-    # Method 2: UDP socket route probe (no packet sent)
-    if not ips:
+    if not found:  # macOS: ask the routing table (no packet is sent)
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect(("10.255.255.255", 1))
-            ip = s.getsockname()[0]
-            s.close()
-            if ip and not ip.startswith("127.") and ip not in ips:
-                ips.append(ip)
-        except Exception:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("10.255.255.255", 1))
+                found.append((0, s.getsockname()[0]))
+        except OSError:
             pass
-
-    if not ips:
-        ips.append("127.0.0.1")
-    return ips
+    ips = [ip for _, ip in sorted(found, key=lambda f: f[0]) if not ip.startswith("127.")]
+    return list(dict.fromkeys(ips)) or ["127.0.0.1"]
 
 
 def sanitize_filename(name: str) -> str:
@@ -520,6 +519,13 @@ class ShareServer:
         if route == "GET info":
             return await self._handle_info(req)
 
+        if route == "GET speed":
+            return await self._handle_speed_download(req)
+        if route == "POST speed":
+            while req.unread:
+                await req.read(CHUNK_SIZE)
+            return await req.send_json(200, {})
+
         # --- Notes ---
         if route == "GET notes":
             return await req.send_json(200, {"notes": self.store.list_notes()})
@@ -606,12 +612,27 @@ class ShareServer:
                 "port": self.port,
                 "ips": ips,
                 "urls": urls,
+                "on_host": req.ip.startswith("127.") or req.ip in ips,
                 "qr_svg": qr_svg,
                 "peers": len(self.hub.clients),
                 "pin_enabled": bool(SHARE_PIN),
                 "storage": self.store.storage_stats(),
             },
         )
+
+    async def _handle_speed_download(self, req: Request):
+        try:
+            left = min(64 * 1024 * 1024, max(0, int(req.query["bytes"][0])))
+        except (KeyError, ValueError):
+            raise HttpError(400, "bytes=N required")
+        await req.start(
+            200,
+            {"Content-Type": "application/octet-stream", "Content-Length": str(left), "Cache-Control": "no-store"},
+        )
+        while left > 0:
+            req.writer.write(SPEED_BLOCK[:left])
+            await req.writer.drain()
+            left -= CHUNK_SIZE
 
     async def _handle_sse(self, req: Request):
         req.keep = False
@@ -795,6 +816,11 @@ class DiscoveryProtocol(asyncio.DatagramProtocol):
 async def run_server(host: str, port: int):
     app = ShareServer(host, port)
     server = await asyncio.start_server(app.handle_client, host, port, limit=CHUNK_SIZE, backlog=512)
+    for sock in server.sockets:
+        try:  # BBR copes far better with packet loss; available once "share.sh tune" enabled it
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_CONGESTION, b"bbr")
+        except (OSError, AttributeError):
+            pass
     app.uploads.load()  # only once the port is ours, so a second copy cannot disturb a running one
     loop = asyncio.get_running_loop()
 
@@ -842,7 +868,11 @@ def main():
     parser = argparse.ArgumentParser(description="ShareNotes LAN Notepad & File Hub")
     parser.add_argument("--host", default=os.environ.get("SHARE_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("SHARE_PORT", "8080")))
+    parser.add_argument("--print-ips", action="store_true", help="Print this computer's LAN addresses and exit")
     args = parser.parse_args()
+    if args.print_ips:
+        print("\n".join(detect_lan_ips()))
+        return
     asyncio.run(run_server(args.host, args.port))
 
 
