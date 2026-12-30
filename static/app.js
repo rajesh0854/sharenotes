@@ -20,7 +20,6 @@
   const lanUrlText = $("lan-url-text");
   const qrBtn = $("qr-btn");
   const qrModal = $("qr-modal");
-  const qrClose = $("qr-close");
   const qrContainer = $("qr-container");
   const qrUrlLabel = $("qr-url-label");
   const qrCopyBtn = $("qr-copy-btn");
@@ -34,11 +33,13 @@
   const monoBtn = $("mono-btn");
   const wrapBtn = $("wrap-btn");
   const copyNoteBtn = $("copy-note-btn");
+  const renameNoteBtn = $("rename-note-btn");
   const clearNoteBtn = $("clear-note-btn");
 
   const clipInput = $("clip-input");
   const sendClipBtn = $("send-clip-btn");
   const clearClipsBtn = $("clear-clips-btn");
+  const clipsHeader = $("clips-header");
   const clipsList = $("clips-list");
   const clipsCount = $("clips-count");
   const mobClipsCnt = $("mob-clips-cnt");
@@ -62,22 +63,97 @@
   const previewTitle = $("preview-title");
   const previewBody = $("preview-body");
   const previewDownload = $("preview-download");
-  const previewClose = $("preview-close");
 
   const pinModal = $("pin-modal");
   const pinInput = $("pin-input");
   const pinSubmit = $("pin-submit");
   const pinError = $("pin-error");
   const toastEl = $("toast");
+  const toastText = $("toast-text");
+  const toastUndo = $("toast-undo");
+  const askModal = $("ask-modal");
+  const askInput = $("ask-input");
 
   // Helpers
+  const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+
   let toastTimer = null;
-  function showToast(msg) {
-    toastEl.textContent = msg;
-    toastEl.classList.remove("hidden");
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 2200);
+  function hideToast() {
+    toastEl.classList.add("hidden");
+    toastEl.hidePopover?.();
   }
+
+  function showToast(msg, undo) {
+    clearTimeout(toastTimer);
+    hideToast();
+    toastText.textContent = msg;
+    toastUndo.hidden = !undo;
+    toastUndo.onclick = () => {
+      hideToast();
+      undo();
+    };
+    toastEl.classList.remove("hidden");
+    toastEl.showPopover?.(); // above any open dialog
+    toastTimer = setTimeout(hideToast, undo ? UNDO_MS : 2200);
+  }
+
+  // Asks in a dialog. Resolves to the text typed (if `value` is given) or true; null if cancelled.
+  function ask({ title, text = "", value, ok, danger = false }) {
+    $("ask-title").textContent = title;
+    $("ask-text").textContent = text;
+    $("ask-text").hidden = !text;
+    $("ask-ok").textContent = ok;
+    $("ask-ok").classList.toggle("danger", danger);
+    askInput.hidden = value === undefined;
+    askInput.value = value ?? "";
+    askModal.showModal();
+    if (value !== undefined) askInput.select();
+    return new Promise((resolve) => {
+      askModal.firstElementChild.onsubmit = () => resolve(value === undefined || askInput.value.trim() || null);
+      askModal.onclose = () => askModal.open || resolve(null); // does nothing if already answered
+    });
+  }
+
+  document.querySelectorAll("dialog").forEach((dialog) => {
+    dialog.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", () => dialog.close()));
+    dialog.addEventListener("mousedown", (e) => {
+      if (e.target !== dialog || dialog === pinModal) return;
+      const box = dialog.getBoundingClientRect(); // the area around the box counts as the dialog too
+      const inside = e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom;
+      if (!inside) dialog.close();
+    });
+  });
+
+  // Deleting one clip or file hides it at once and tells the host a little later, leaving time to undo.
+  const UNDO_MS = 5000;
+  const removing = new Map(); // id -> { url, timer }
+  function removeSoon(kind, id, what, redraw) {
+    const url = `/api/${kind}/${id}`;
+    const restore = () => {
+      clearTimeout(removing.get(id)?.timer);
+      removing.delete(id);
+      redraw();
+    };
+    const timer = setTimeout(() => {
+      removing.get(id).timer = null;
+      api(url, { method: "DELETE" }).catch((err) => {
+        if (err.status === 404) return;
+        restore();
+        showToast(`Could not delete ${what}`);
+      });
+    }, UNDO_MS);
+    removing.set(id, { url, timer });
+    redraw();
+    showToast(`Deleted ${what}`, restore);
+  }
+  window.addEventListener("pagehide", () => {
+    for (const item of removing.values()) {
+      if (!item.timer) continue;
+      clearTimeout(item.timer);
+      item.timer = null;
+      fetch(item.url, { method: "DELETE", keepalive: true }).catch(() => {});
+    }
+  });
 
   function formatBytes(bytes) {
     if (!bytes) return "0 B";
@@ -88,7 +164,9 @@
 
   function formatTime(ts) {
     const d = new Date(ts * 1000);
-    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    if (d.toDateString() === new Date().toDateString()) return time;
+    return `${d.toLocaleDateString([], { day: "numeric", month: "short" })}, ${time}`;
   }
 
   function escapeHtml(str) {
@@ -109,10 +187,12 @@
         ta.value = text;
         ta.style.position = "fixed";
         ta.style.opacity = "0";
-        document.body.appendChild(ta);
+        // Everything outside an open dialog is inert and cannot be selected
+        (document.querySelector("dialog[open]") || document.body).appendChild(ta);
         ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
+        const copied = document.execCommand("copy");
+        ta.remove();
+        if (!copied) throw new Error();
       }
       showToast(label);
     } catch {
@@ -121,7 +201,9 @@
   }
 
   function askForPin() {
-    pinModal.classList.remove("hidden");
+    if (pinModal.open) return;
+    document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
+    pinModal.showModal();
     pinInput.focus();
   }
 
@@ -138,46 +220,29 @@
   }
 
   // Theme
-  const savedTheme = localStorage.getItem("share_theme") || "dark";
-  document.documentElement.setAttribute("data-theme", savedTheme);
-  themeBtn.textContent = savedTheme === "dark" ? "\u2600" : "\u263E";
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    themeBtn.innerHTML = icon(theme === "dark" ? "sun" : "moon");
+    document.querySelector('meta[name="theme-color"]').content = theme === "dark" ? "#151a21" : "#f4f6f9";
+  }
+  setTheme(document.documentElement.dataset.theme);
   themeBtn.addEventListener("click", () => {
-    const cur = document.documentElement.getAttribute("data-theme");
-    const next = cur === "dark" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", next);
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    setTheme(next);
     localStorage.setItem("share_theme", next);
-    themeBtn.textContent = next === "dark" ? "\u2600" : "\u263E";
   });
 
-  // Side tabs (desktop)
-  document.querySelectorAll(".side-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".side-tab").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".side-panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $("panel-" + btn.dataset.side).classList.add("active");
-    });
-  });
-
-  // Mobile view switcher
-  document.querySelectorAll(".mobile-tab").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".mobile-tab").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      const view = btn.dataset.view;
-      const np = $("pane-notepad");
-      const side = document.querySelector(".pane-side");
-      if (view === "notepad") {
-        np.classList.add("active-mobile");
-        side.classList.remove("active-mobile");
-      } else {
-        np.classList.remove("active-mobile");
-        side.classList.add("active-mobile");
-        document.querySelectorAll(".side-panel").forEach((p) => p.classList.remove("active"));
-        $("panel-" + view).classList.add("active");
-      }
-    });
-  });
+  // Views: "clips" and "files" share the side pane, phones show one of the three at a time
+  function showView(view) {
+    const side = view !== "notepad";
+    $("pane-notepad").classList.toggle("active-mobile", !side);
+    document.querySelector(".pane-side").classList.toggle("active-mobile", side);
+    document.querySelectorAll(".mobile-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+    if (!side) return;
+    document.querySelectorAll(".side-tab").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+    document.querySelectorAll(".side-panel").forEach((p) => p.classList.toggle("active", p.id === `panel-${view}`));
+  }
+  document.querySelectorAll("[data-view]").forEach((btn) => btn.addEventListener("click", () => showView(btn.dataset.view)));
 
   // -------------------------------------------------------------------------
   // Notes Rendering & Sync
@@ -194,32 +259,32 @@
     }
     noteTabsEl.innerHTML = "";
     notes.forEach((n) => {
-      const tab = document.createElement("button");
-      tab.className = "note-tab" + (n.id === activeNoteId ? " active" : "");
-      tab.innerHTML = `<span class="tab-title">${escapeHtml(n.title)}</span>` +
-        (n.id !== "main" ? `<span class="tab-close" title="Delete tab">&times;</span>` : "");
-
-      tab.addEventListener("click", (e) => {
-        if (e.target.classList.contains("tab-close")) {
-          e.stopPropagation();
-          if (confirm(`Delete tab "${n.title}"?`)) {
-            api(`/api/notes/${n.id}`, { method: "DELETE" }).catch(() => {});
-          }
-          return;
-        }
-        selectNote(n.id);
+      const tab = document.createElement("div");
+      const active = n.id === activeNoteId;
+      tab.className = "note-tab" + (active ? " active" : "");
+      tab.innerHTML = `<button class="tab-name"${active ? ' aria-current="true"' : ""}>${escapeHtml(n.title)}</button>` +
+        (active && n.id !== "main" ? `<button class="tab-close" title="Delete this note" aria-label="Delete this note">${icon("x")}</button>` : "");
+      const name = tab.querySelector(".tab-name");
+      name.addEventListener("click", () => n.id !== activeNoteId && selectNote(n.id));
+      name.addEventListener("dblclick", renameNote);
+      tab.querySelector(".tab-close")?.addEventListener("click", async () => {
+        const sure = await ask({ title: `Delete "${n.title}"?`, text: "The note is deleted for everyone.", ok: "Delete note", danger: true });
+        if (sure) api(`/api/notes/${n.id}`, { method: "DELETE" }).catch(() => showToast("Could not delete the note"));
       });
-
-      tab.addEventListener("dblclick", () => {
-        const nextTitle = prompt("Rename tab:", n.title);
-        if (nextTitle && nextTitle.trim() && nextTitle.trim() !== n.title) {
-          api(`/api/notes/${n.id}`, { method: "PUT", body: { title: nextTitle.trim() } }).catch(() => {});
-        }
-      });
-
       noteTabsEl.appendChild(tab);
+      if (active) tab.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
   }
+
+  async function renameNote() {
+    const note = notes.find((n) => n.id === activeNoteId);
+    if (!note) return;
+    const title = await ask({ title: "Rename this note", value: note.title, ok: "Rename" });
+    if (title && title !== note.title) {
+      api(`/api/notes/${note.id}`, { method: "PUT", body: { title } }).catch(() => showToast("Could not rename the note"));
+    }
+  }
+  renameNoteBtn.addEventListener("click", renameNote);
 
   function selectNote(id) {
     activeNoteId = id;
@@ -339,32 +404,36 @@
   });
 
   newTabBtn.addEventListener("click", async () => {
-    const title = prompt("New tab name:", `Note ${notes.length + 1}`);
-    if (!title || !title.trim()) return;
+    const title = await ask({ title: "Name the new note", value: `Note ${notes.length + 1}`, ok: "Create note" });
+    if (!title) return;
     try {
-      const res = await api("/api/notes", { method: "POST", body: { title: title.trim(), content: "" } });
+      const res = await api("/api/notes", { method: "POST", body: { title, content: "" } });
       receiveNote(res.note);
       selectNote(res.note.id);
-    } catch (e) {
-      showToast("Could not create tab");
+      noteEditor.focus();
+    } catch {
+      showToast("Could not create the note");
     }
   });
 
-  monoBtn.addEventListener("click", () => {
-    monoBtn.classList.toggle("active");
-    noteEditor.classList.toggle("mono");
-  });
-
-  wrapBtn.addEventListener("click", () => {
-    wrapBtn.classList.toggle("active");
-    noteEditor.classList.toggle("wrap");
-  });
+  // Editor options are remembered on this device
+  for (const [btn, name] of [[monoBtn, "mono"], [wrapBtn, "wrap"]]) {
+    const set = (on) => {
+      noteEditor.classList.toggle(name, on);
+      btn.setAttribute("aria-pressed", on);
+      localStorage.setItem(`share_${name}`, on ? "1" : "0");
+    };
+    set(localStorage.getItem(`share_${name}`) !== "0");
+    btn.addEventListener("click", () => set(!noteEditor.classList.contains(name)));
+  }
 
   copyNoteBtn.addEventListener("click", () => copyText(noteEditor.value, "Note copied!"));
 
-  clearNoteBtn.addEventListener("click", () => {
+  clearNoteBtn.addEventListener("click", async () => {
     if (!noteEditor.value) return;
-    if (!confirm("Clear all text in this tab?")) return;
+    const id = activeNoteId;
+    const sure = await ask({ title: "Clear this note?", text: "Its text is removed on every device.", ok: "Clear note", danger: true });
+    if (!sure || id !== activeNoteId) return;
     noteEditor.value = "";
     noteEditor.dispatchEvent(new Event("input"));
   });
@@ -373,30 +442,27 @@
   // Quick Clips
   // -------------------------------------------------------------------------
   function renderClips() {
-    clipsCount.textContent = clips.length;
-    mobClipsCnt.textContent = clips.length;
-    if (clips.length === 0) {
-      clipsList.innerHTML = `<div class="empty-state">No quick clips yet.<br/>Paste a command or link above to share it with one-click copy.</div>`;
+    const shown = clips.filter((c) => !removing.has(c.id));
+    clipsCount.textContent = mobClipsCnt.textContent = shown.length;
+    clipsHeader.hidden = !shown.length;
+    if (!shown.length) {
+      clipsList.innerHTML = `<div class="empty-state">${icon("clip")}Clips you send show up here, ready to copy on any device.</div>`;
       return;
     }
     clipsList.innerHTML = "";
-    clips.forEach((c) => {
+    shown.forEach((c) => {
       const card = document.createElement("div");
       card.className = "clip-card";
       card.innerHTML = `
         <div class="clip-content">${linkify(c.content)}</div>
         <div class="clip-footer">
           <span class="muted-meta">${escapeHtml(c.sender || "LAN")} · ${formatTime(c.created_at)}</span>
-          <div class="btn-row">
-            <button class="btn-primary btn-xs copy-clip-btn">Copy</button>
-            <button class="btn-ghost btn-xs danger-text del-clip-btn">&times;</button>
-          </div>
+          <button class="btn btn-icon danger del-clip-btn" title="Delete" aria-label="Delete this clip">${icon("trash")}</button>
+          <button class="btn btn-soft copy-clip-btn">${icon("copy")}Copy</button>
         </div>
       `;
       card.querySelector(".copy-clip-btn").addEventListener("click", () => copyText(c.content, "Clip copied!"));
-      card.querySelector(".del-clip-btn").addEventListener("click", () => {
-        api(`/api/clips/${c.id}`, { method: "DELETE" }).catch(() => {});
-      });
+      card.querySelector(".del-clip-btn").addEventListener("click", () => removeSoon("clips", c.id, "the clip", renderClips));
       clipsList.appendChild(card);
     });
   }
@@ -421,9 +487,8 @@
     }
   });
 
-  clearClipsBtn.addEventListener("click", () => {
-    if (clips.length === 0) return;
-    if (confirm("Clear all quick clips?")) {
+  clearClipsBtn.addEventListener("click", async () => {
+    if (await ask({ title: "Delete all clips?", text: "They are deleted for everyone.", ok: "Delete clips", danger: true })) {
       api("/api/clips", { method: "DELETE" }).catch(() => {});
     }
   });
@@ -441,9 +506,10 @@
   }
 
   function drawFiles() {
-    filesCount.textContent = files.length;
-    mobFilesCnt.textContent = files.length;
-    zipBtn.hidden = files.length < 2;
+    const shown = files.filter((f) => !removing.has(f.id));
+    filesCount.textContent = mobFilesCnt.textContent = shown.length;
+    zipBtn.hidden = shown.length < 2;
+    clearFilesBtn.hidden = !shown.length;
     if (storage) {
       storageMeta.textContent = `${storage.file_count} ${storage.file_count === 1 ? "file" : "files"} · ${formatBytes(storage.total_bytes)}`;
     }
@@ -451,7 +517,7 @@
     // Files shared as a folder are shown as one card
     const cards = [];
     const folders = new Map();
-    for (const f of files) {
+    for (const f of shown) {
       const slash = f.name.indexOf("/");
       if (slash < 0) {
         cards.push(() => fileCard(f, f.name));
@@ -467,37 +533,78 @@
     const arriving = [...uploads.values()].filter((u) => !transfers.owns(u.id)).map(arrivingCard);
     filesList.replaceChildren(...arriving, ...cards.map((make) => make()));
     if (!filesList.children.length) {
-      filesList.innerHTML = `<div class="empty-state">No shared files yet.<br/>Drag &amp; drop files anywhere or press <b>Ctrl+V</b> to paste a screenshot.</div>`;
+      filesList.innerHTML = `<div class="empty-state">${icon("folder")}Files you share show up here, ready to save on any device.</div>`;
     }
   }
 
-  function card(title, meta, buttons) {
+  const KINDS = [
+    ["image", /\.(jpe?g|png|gif|webp|heic|avif|svg|bmp|ico|psd)$/i],
+    ["video", /\.(mp4|m4v|mov|mkv|webm|avi|3gp)$/i],
+    ["audio", /\.(mp3|m4a|aac|wav|ogg|opus|flac)$/i],
+    ["archive", /\.(zip|gz|tgz|xz|zst|bz2|7z|rar|tar|iso|deb|rpm|apk|jar)$/i],
+    ["doc", /\.(pdf|docx?|odt|rtf|epub|pptx?|odp|xlsx?|ods|csv)$/i],
+    ["code", /\.(txt|md|log|json|ya?ml|toml|ini|conf|xml|html?|css|[jt]sx?|py|sh|c|h|cpp|java|go|rs|rb|php|sql|ipynb)$/i],
+  ];
+  const kindOf = (name) => KINDS.find(([, pattern]) => pattern.test(name))?.[0] || "file";
+  const tile = (kind) => `<span class="tile k-${kind}">${icon(kind)}</span>`;
+
+  // Only small pictures get a thumbnail: it is the picture itself, and must not compete with transfers.
+  const THUMB_MAX = 300 * 1024;
+  const thumbs = new Map(); // kept across redraws, so they neither flicker nor load twice
+  function thumbFor(f) {
+    if (!thumbs.has(f.id)) {
+      const img = new Image();
+      img.loading = "lazy";
+      img.alt = "";
+      img.onerror = () => img.remove();
+      img.src = `/api/files/${f.id}?inline=1`;
+      thumbs.set(f.id, img);
+    }
+    return thumbs.get(f.id);
+  }
+
+  // `open` makes the name itself a button, e.g. to preview the file
+  function card({ kind, title, meta, buttons, open }) {
     const el = document.createElement("div");
     el.className = "file-card";
+    const tag = open ? "button" : "div";
     el.innerHTML = `
-      <div class="file-info">
-        <div class="file-name" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
-        <div class="file-meta">${escapeHtml(meta)}</div>
-      </div>
-      <div class="file-actions">${buttons}<button class="btn-ghost btn-xs danger-text del-btn" title="Delete">&times;</button></div>`;
+      <${tag} class="file-main">
+        ${tile(kind)}
+        <span class="file-info">
+          <div class="file-name" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+          <div class="file-meta">${escapeHtml(meta)}</div>
+        </span>
+      </${tag}>
+      ${buttons}
+      <button class="btn btn-icon danger del-btn" title="Delete" aria-label="Delete ${escapeHtml(title)}">${icon("trash")}</button>`;
+    if (open) el.querySelector(".file-main").addEventListener("click", open);
     return el;
   }
 
+  const saveLink = (url, label = "Save") =>
+    `<a class="btn btn-soft save-btn" href="${url}" title="${label}" aria-label="${label}" download>${icon("download")}<span class="label">${label}</span></a>`;
+
   function fileCard(f, title) {
-    const canPreview = f.mime.startsWith("image/") || (f.mime.startsWith("text/") && f.size < 512 * 1024);
-    const el = card(title, `${formatBytes(f.size)} · ${formatTime(f.created_at)}`,
-      `${canPreview ? `<button class="btn-ghost btn-xs preview-btn">View</button>` : ""}
-       <a class="btn-primary btn-xs save-btn" href="/api/files/${f.id}" download>Save</a>`);
+    const picture = f.mime.startsWith("image/");
+    const canPreview = picture || (f.mime.startsWith("text/") && f.size < 512 * 1024);
+    const el = card({
+      kind: picture ? "image" : kindOf(f.name),
+      title,
+      meta: `${formatBytes(f.size)} · ${formatTime(f.created_at)}`,
+      buttons: (canPreview ? `<button class="btn btn-icon preview-btn" title="View" aria-label="View">${icon("eye")}</button>` : "") +
+        saveLink(`/api/files/${f.id}`),
+      open: canPreview && (() => openPreview(f)),
+    });
     if (canPreview) el.querySelector(".preview-btn").addEventListener("click", () => openPreview(f));
+    if (picture && f.size <= THUMB_MAX) el.querySelector(".tile").append(thumbFor(f));
     if (transfers.canDownload(f.size)) {
       el.querySelector(".save-btn").addEventListener("click", (e) => {
         e.preventDefault();
         transfers.download(f);
       });
     }
-    el.querySelector(".del-btn").addEventListener("click", () => {
-      api(`/api/files/${f.id}`, { method: "DELETE" }).catch(() => {});
-    });
+    el.querySelector(".del-btn").addEventListener("click", () => removeSoon("files", f.id, `"${title}"`, renderFiles));
     return el;
   }
 
@@ -505,23 +612,32 @@
     const query = `folder=${encodeURIComponent(name)}`;
     const size = items.reduce((sum, f) => sum + f.size, 0);
     const open = openFolders.has(name);
-    const el = card(`${name}/`, `${items.length} ${items.length === 1 ? "file" : "files"} · ${formatBytes(size)}`,
-      `<button class="btn-ghost btn-xs show-btn">${open ? "Hide" : "Show"}</button>
-       <a class="btn-primary btn-xs" href="/api/zip?${query}" download>Save zip</a>`);
-    el.querySelector(".show-btn").addEventListener("click", () => {
+    const count = `${items.length} ${items.length === 1 ? "file" : "files"}`;
+    const toggle = () => {
       if (!openFolders.delete(name)) openFolders.add(name);
       drawFiles();
+      [...filesList.querySelectorAll(".show-btn")].find((b) => b.dataset.folder === name)?.focus();
+    };
+    const el = card({
+      kind: "folder",
+      title: name,
+      meta: `${count} · ${formatBytes(size)}`,
+      buttons: `<button class="btn btn-icon show-btn" title="${open ? "Hide" : "Show"} files" aria-label="Show files" aria-expanded="${open}">${icon("chevron")}</button>` +
+        saveLink(`/api/zip?${query}`, "Save zip"),
+      open: toggle,
     });
-    el.querySelector(".del-btn").addEventListener("click", () => {
-      if (confirm(`Delete "${name}" with ${items.length} files from the host?`)) {
-        api(`/api/files?${query}`, { method: "DELETE" }).catch(() => {});
+    el.querySelector(".show-btn").dataset.folder = name;
+    el.querySelector(".show-btn").addEventListener("click", toggle);
+    el.querySelector(".del-btn").addEventListener("click", async () => {
+      if (await ask({ title: `Delete "${name}"?`, text: `This deletes ${count} from the host.`, ok: "Delete folder", danger: true })) {
+        api(`/api/files?${query}`, { method: "DELETE" }).catch(() => showToast("Could not delete the folder"));
       }
     });
     if (!open) return el;
     const group = document.createElement("div");
     group.className = "folder-group";
     group.append(el, ...items.slice(0, 300).map((f) => fileCard(f, f.name.slice(name.length + 1))));
-    if (items.length > 300) group.append(`${items.length - 300} more in the zip`);
+    if (items.length > 300) group.insertAdjacentHTML("beforeend", `<div class="muted-meta">${items.length - 300} more in the zip</div>`);
     return group;
   }
 
@@ -529,14 +645,19 @@
   function arrivingCard(u) {
     const pct = Math.floor((u.have / u.size) * 100);
     const stopped = Date.now() - u.seen > 20000;
-    const el = card(u.name,
-      stopped
-        ? `Stopped at ${pct}% of ${formatBytes(u.size)}. Send it again from the same device to continue.`
+    const el = card({
+      kind: kindOf(u.name),
+      title: u.name,
+      meta: stopped
+        ? `Stopped at ${pct}% of ${formatBytes(u.size)}. Send it again to continue.`
         : `Arriving, ${pct}% of ${formatBytes(u.size)}`,
-      stopped ? "" : `<a class="btn-primary btn-xs" href="/api/files/${u.id}" download>Save</a>`);
-    el.classList.add("arriving");
-    el.querySelector(".del-btn").addEventListener("click", () => {
-      if (stopped || confirm(`Cancel the upload of "${u.name}"?`)) {
+      buttons: stopped ? "" : saveLink(`/api/files/${u.id}`),
+    });
+    el.classList.toggle("stopped", stopped);
+    el.querySelector(".file-info").insertAdjacentHTML("beforeend",
+      `<div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>`);
+    el.querySelector(".del-btn").addEventListener("click", async () => {
+      if (stopped || await ask({ title: "Cancel this upload?", text: `"${u.name}" is still arriving.`, ok: "Cancel upload", danger: true })) {
         api(`/api/uploads/${u.id}`, { method: "DELETE" }).catch(() => {});
       }
     });
@@ -548,7 +669,7 @@
     previewTitle.textContent = file.name;
     previewDownload.href = `/api/files/${file.id}`;
     previewBody.innerHTML = `<span class="muted-meta">Loading preview…</span>`;
-    previewModal.classList.remove("hidden");
+    previewModal.showModal();
 
     const inlineUrl = `/api/files/${file.id}?inline=1`;
     if (file.mime.startsWith("image/")) {
@@ -568,8 +689,7 @@
     }
   }
 
-  previewClose.addEventListener("click", () => previewModal.classList.add("hidden"));
-  previewModal.querySelector(".modal-backdrop").addEventListener("click", () => previewModal.classList.add("hidden"));
+  previewModal.addEventListener("close", () => previewBody.replaceChildren());
 
   const transfers = createTransfers({
     listEl: uploadProgressList,
@@ -577,6 +697,7 @@
     toast: showToast,
     formatBytes,
     escapeHtml,
+    icon,
   });
 
   function handleFiles(fileList) {
@@ -584,9 +705,9 @@
   }
 
   function sendItems(items) {
+    if (!items.length) return;
     transfers.upload(items);
-    // Switch to files tab automatically when uploading
-    document.querySelector('.side-tab[data-side="files"]')?.click();
+    showView("files");
   }
 
   // Dropped folders are walked through, keeping their structure in the file names
@@ -631,10 +752,9 @@
     });
   }
 
-  clearFilesBtn.addEventListener("click", () => {
-    if (files.length === 0) return;
-    if (confirm("Delete ALL shared files from the host?")) {
-      api("/api/files", { method: "DELETE" }).catch(() => {});
+  clearFilesBtn.addEventListener("click", async () => {
+    if (await ask({ title: "Delete all shared files?", text: "They are removed from the host for everyone.", ok: "Delete all files", danger: true })) {
+      api("/api/files", { method: "DELETE" }).catch(() => showToast("Could not delete the files"));
     }
   });
 
@@ -690,8 +810,9 @@
         : "Weak link. Move closer to the router or use a cable, and run ./share.sh doctor on the host.";
       const secs = 1e9 / Math.min(up, down);
       const time = secs < 90 ? `${Math.ceil(secs)} seconds` : `${Math.round(secs / 60)} minutes`;
-      say(`Upload ${formatBytes(up)}/s · Download ${formatBytes(down)}/s · Delay ${Math.round(delay)} ms. ` +
-        `${advice}${onHost ? "" : ` A 1 GB file takes up to ${time}.`}`);
+      const figures = [["Upload", `${formatBytes(up)}/s`], ["Download", `${formatBytes(down)}/s`], ["Delay", `${Math.round(delay)} ms`]];
+      speedResult.innerHTML = `<dl class="speed-figures">${figures.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>` +
+        `<p class="muted-meta">${advice}${onHost ? "" : ` A 1 GB file takes up to ${time}.`}</p>`;
     } catch {
       say("The test was interrupted. Check the connection and try again.");
     }
@@ -748,9 +869,7 @@
 
   // LAN URL Copy & QR Modal
   lanUrlBtn.addEventListener("click", () => copyText(lanUrl, `Copied ${lanUrl}`));
-  qrBtn.addEventListener("click", () => qrModal.classList.remove("hidden"));
-  qrClose.addEventListener("click", () => qrModal.classList.add("hidden"));
-  qrModal.querySelector(".modal-backdrop").addEventListener("click", () => qrModal.classList.add("hidden"));
+  qrBtn.addEventListener("click", () => qrModal.showModal());
   qrCopyBtn.addEventListener("click", () => copyText(lanUrl, `Copied ${lanUrl}`));
 
   // PIN Unlock: the host answers with a cookie, so the PIN itself is never stored or put in a URL
@@ -760,7 +879,7 @@
     try {
       await api("/api/login", { method: "POST", body: { pin: pinInput.value.trim() } });
       pinInput.value = "";
-      pinModal.classList.add("hidden");
+      pinModal.close();
       connect();
       transfers.resumePaused();
     } catch (err) {
@@ -771,6 +890,9 @@
   pinInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") pinSubmit.click();
   });
+  // Nothing works without the PIN, so Escape does not close this one
+  pinModal.addEventListener("keydown", (e) => e.key === "Escape" && e.preventDefault());
+  pinModal.addEventListener("cancel", (e) => e.preventDefault());
 
   // -------------------------------------------------------------------------
   // SSE Live Sync
@@ -809,6 +931,7 @@
     files_deleted({ ids, storage }) {
       const gone = new Set(ids);
       files = files.filter((f) => !gone.has(f.id));
+      ids.forEach((id) => thumbs.delete(id));
       renderFiles(storage);
     },
     upload({ upload }) {
@@ -877,7 +1000,7 @@
   }
   setInterval(checkAlive, 10000);
   document.addEventListener("visibilitychange", () => document.hidden || checkAlive());
-  window.addEventListener("online", () => pinModal.classList.contains("hidden") && connect());
+  window.addEventListener("online", () => pinModal.open || connect());
 
   let loadStarted = 0;
   async function loadEverything() {

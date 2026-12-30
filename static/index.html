@@ -2,127 +2,141 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#151a21" />
   <title>ShareNotes — LAN Notepad &amp; File Hub</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232f6fe4'/%3E%3Cpath d='M18 5 8 18h7l-1 9 10-13h-7z' fill='%23fff'/%3E%3C/svg%3E" />
+  <script>document.documentElement.dataset.theme = localStorage.getItem("share_theme") || "dark";</script>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
-  <!-- Full-window drag-and-drop overlay -->
+  <!-- Icons, used as <svg class="icon"><use href="#i-name"/></svg> -->
+  <svg hidden>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5 13.5h6L10 21l8-10.5h-6z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2.5v2.5H14zM20 14v2M17 20h3v-1M14 20v0"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.5M12 19.5V21M3 12h1.5M19.5 12H21M5.600 5.600l1.100 1.100M17.3 17.3l1.100 1.100M18.400 5.600l-1.100 1.100M6.7 17.3l-1.100 1.100"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><path d="M6 3.5h12a1.5 1.5 0 0 1 1.5 1.5v14a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 19V5A1.5 1.5 0 0 1 6 3.5zM8.5 8.5h7M8.5 12h7M8.5 15.5h4"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="M9 4.5H6.5A1.5 1.5 0 0 0 5 6v13a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V6a1.5 1.5 0 0 0-1.5-1.5H15M9 3h6v3.5H9z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><path d="M9.5 8.5h9A1.5 1.5 0 0 1 20 10v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 8 19v-9a1.5 1.5 0 0 1 1.5-1.5zM5 15.5A1.5 1.5 0 0 1 4 14V5a1.5 1.5 0 0 1 1.5-1.5h9A1.5 1.5 0 0 1 16 4.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-pencil" viewBox="0 0 24 24"><path d="m4.5 19.5.8-4L15.8 5a1.8 1.8 0 0 1 2.5 0l.7.7a1.8 1.8 0 0 1 0 2.5L8.5 18.7zM14 7l3 3"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6V4h5v2M6.5 6.5l.8 12.600a1.5 1.5 0 0 0 1.5 1.400h6.400a1.5 1.5 0 0 0 1.5-1.400l.8-12.600M10 10.5v6M14 10.5v6"/></symbol>
+    <symbol id="i-wrap" viewBox="0 0 24 24"><path d="M4 6h16M4 12h13a3 3 0 0 1 0 6h-4M15 15.5 12.5 18l2.5 2.5M4 18h4"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.5 7.5-5 4.5 5 4.5M15.5 7.5l5 4.5-5 4.5"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15.5V4M7.5 8.5 12 4l4.5 4.5M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11.5M7.5 11l4.5 4.5 4.5-4.5M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M5.5 18.5a9 9 0 1 1 13 0M12 14l4-4.5"/><circle cx="12" cy="14" r="1.2"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m7 9.5 5 5 5-5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 18V6A1.5 1.5 0 0 1 5 4.5h4l2.5 2.5H19a1.5 1.5 0 0 1 1.5 1.5V18a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M13.5 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8.5zM13.5 3.5v5h5"/></symbol>
+    <symbol id="i-doc" viewBox="0 0 24 24"><path d="M13.5 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8.5zM13.5 3.5v5h5M9 13h6M9 16.5h4"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><path d="M5 4.5h14A1.5 1.5 0 0 1 20.5 6v12a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 18V6A1.5 1.5 0 0 1 5 4.5zM4 17l5-5 3.5 3.5L15 13l5 4.5"/><circle cx="15.5" cy="9" r="1.3"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><path d="M5 5h14a1.5 1.5 0 0 1 1.5 1.5v11A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5v-11A1.5 1.5 0 0 1 5 5zM10 9v6l5-3z"/></symbol>
+    <symbol id="i-audio" viewBox="0 0 24 24"><path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><path d="M4 4.5h16V9H4zM5.5 9v9A1.5 1.5 0 0 0 7 19.5h10a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/></symbol>
+  </svg>
+
   <div id="drop-overlay" class="drop-overlay hidden">
     <div class="drop-overlay-box">
-      <div class="drop-icon">&#128228;</div>
-      <div class="drop-title">Drop files to share across your Wi-Fi</div>
-      <div class="drop-sub">Streams directly to host at full LAN speed</div>
+      <svg class="icon"><use href="#i-upload"/></svg>
+      <div class="drop-title">Drop to share</div>
+      <div class="muted-meta">Files and folders go straight to the host on your Wi-Fi</div>
     </div>
   </div>
 
-  <!-- Top Navigation Bar -->
   <header class="topbar">
     <div class="brand">
-      <span class="brand-logo">&#9889;</span>
-      <span class="brand-name">ShareNotes</span>
-      <span id="conn-badge" class="badge badge-offline" title="Live sync status">
+      <span class="brand-logo"><svg class="icon"><use href="#i-bolt"/></svg></span>
+      <h1 class="brand-name">ShareNotes</h1>
+      <span id="conn-badge" class="badge badge-offline" title="Live sync status" role="status">
         <span class="dot"></span>
         <span id="peer-count">Connecting…</span>
       </span>
     </div>
-
     <div class="topbar-actions">
-      <button id="lan-url-btn" class="url-pill" title="Click to copy LAN URL">
-        <span id="lan-url-text">Detecting LAN…</span>
-        <span class="copy-tag">Copy</span>
+      <button id="lan-url-btn" class="btn btn-ghost url-pill" title="Copy this address">
+        <span id="lan-url-text">Finding address…</span>
+        <svg class="icon"><use href="#i-copy"/></svg>
       </button>
-      <button id="qr-btn" class="btn-ghost btn-xs" title="Show QR Code for mobile devices">QR</button>
-      <button id="theme-btn" class="icon-btn" title="Toggle Dark / Light theme">&#9728;</button>
+      <button id="qr-btn" class="btn btn-ghost" title="Show a QR code to open this on another device" aria-label="Add a device">
+        <svg class="icon"><use href="#i-qr"/></svg><span class="wide-only">Add a device</span>
+      </button>
+      <button id="theme-btn" class="btn btn-icon" title="Switch between dark and light" aria-label="Switch between dark and light"></button>
     </div>
   </header>
 
-  <!-- Mobile View Switcher -->
-  <nav class="mobile-nav">
-    <button class="mobile-tab active" data-view="notepad">Notepad</button>
-    <button class="mobile-tab" data-view="clips">Clips <span id="mob-clips-cnt" class="pill-cnt">0</span></button>
-    <button class="mobile-tab" data-view="files">Files <span id="mob-files-cnt" class="pill-cnt">0</span></button>
-  </nav>
-
-  <!-- Main Workspace -->
   <main class="workspace">
-    <!-- Left Pane: Live Multi-Tab Notepad -->
-    <section id="pane-notepad" class="pane pane-notepad active-mobile">
+    <section id="pane-notepad" class="pane pane-notepad active-mobile" aria-label="Notepad">
       <div class="tabs-bar">
         <div id="note-tabs" class="tabs-list"></div>
-        <button id="new-tab-btn" class="btn-ghost btn-sm" title="New Note Tab">+ Tab</button>
+        <button id="new-tab-btn" class="btn btn-icon" title="New note" aria-label="New note"><svg class="icon"><use href="#i-plus"/></svg></button>
       </div>
-
       <div class="editor-toolbar">
-        <div class="toolbar-left">
-          <span id="sync-status" class="sync-status">Synced</span>
-          <span id="editor-stats" class="muted-meta">0 chars · 1 line</span>
-        </div>
-        <div class="toolbar-right">
-          <button id="mono-btn" class="btn-ghost btn-xs active" title="Toggle Monospace">Mono</button>
-          <button id="wrap-btn" class="btn-ghost btn-xs active" title="Toggle Word Wrap">Wrap</button>
-          <button id="copy-note-btn" class="btn-primary btn-xs" title="Copy entire note">Copy All</button>
-          <button id="clear-note-btn" class="btn-ghost btn-xs danger-text" title="Clear current note">Clear</button>
-        </div>
+        <span id="sync-status" class="sync-status" role="status">Synced</span>
+        <span id="editor-stats" class="muted-meta">0 chars · 1 line</span>
+        <span class="spacer"></span>
+        <button id="mono-btn" class="btn btn-icon" title="Fixed-width letters" aria-label="Fixed-width letters"><svg class="icon"><use href="#i-code"/></svg></button>
+        <button id="wrap-btn" class="btn btn-icon" title="Wrap long lines" aria-label="Wrap long lines"><svg class="icon"><use href="#i-wrap"/></svg></button>
+        <button id="rename-note-btn" class="btn btn-icon" title="Rename this note" aria-label="Rename this note"><svg class="icon"><use href="#i-pencil"/></svg></button>
+        <button id="clear-note-btn" class="btn btn-icon danger" title="Clear this note" aria-label="Clear this note"><svg class="icon"><use href="#i-trash"/></svg></button>
+        <button id="copy-note-btn" class="btn btn-soft" title="Copy the whole note"><svg class="icon"><use href="#i-copy"/></svg>Copy all</button>
       </div>
-
       <textarea
         id="note-editor"
-        class="note-editor mono wrap"
-        placeholder="Type or paste anything here — it syncs live across all devices on your Wi-Fi…"
+        class="note-editor"
+        aria-label="Note text"
+        placeholder="Type or paste anything. It appears on all your devices as you type."
         spellcheck="false"
       ></textarea>
     </section>
 
-    <!-- Right Pane: Clips & Files -->
-    <aside class="pane pane-side">
+    <aside class="pane pane-side" aria-label="Clips and files">
       <div class="side-tabs">
-        <button class="side-tab active" data-side="clips">
-          Quick Clips <span id="clips-count" class="pill-cnt">0</span>
-        </button>
-        <button class="side-tab" data-side="files">
-          Shared Files <span id="files-count" class="pill-cnt">0</span>
-        </button>
+        <button class="side-tab active" data-view="clips">Quick Clips <span id="clips-count" class="pill-cnt">0</span></button>
+        <button class="side-tab" data-view="files">Shared Files <span id="files-count" class="pill-cnt">0</span></button>
       </div>
 
-      <!-- Quick Clips Panel -->
       <div id="panel-clips" class="side-panel active">
         <div class="clip-composer">
-          <textarea
-            id="clip-input"
-            rows="2"
-            placeholder="Paste a link, command, or snippet… (Ctrl+Enter to send)"
-          ></textarea>
-          <div class="clip-composer-actions">
-            <span class="muted-meta">Instant copy cards</span>
-            <div class="btn-row">
-              <button id="clear-clips-btn" class="btn-ghost btn-xs danger-text">Clear All</button>
-              <button id="send-clip-btn" class="btn-primary btn-xs">Send Clip</button>
-            </div>
+          <textarea id="clip-input" rows="2" aria-label="New clip" placeholder="Paste a link, command or snippet"></textarea>
+          <div class="list-header">
+            <span class="muted-meta keys-only">Ctrl+Enter to send</span>
+            <span class="spacer"></span>
+            <button id="send-clip-btn" class="btn btn-primary"><svg class="icon"><use href="#i-send"/></svg>Send clip</button>
           </div>
+        </div>
+        <div id="clips-header" class="list-header" hidden>
+          <span class="muted-meta">Newest first</span>
+          <span class="spacer"></span>
+          <button id="clear-clips-btn" class="btn btn-icon danger" title="Delete all clips" aria-label="Delete all clips"><svg class="icon"><use href="#i-trash"/></svg></button>
         </div>
         <div id="clips-list" class="scroll-list"></div>
       </div>
 
-      <!-- Shared Files Panel -->
       <div id="panel-files" class="side-panel">
         <div id="upload-zone" class="upload-zone">
           <input id="file-input" type="file" multiple hidden />
           <input id="folder-input" type="file" webkitdirectory hidden />
-          <div class="upload-zone-title">Drop files or folders, click to browse, or <code>Ctrl+V</code> image</div>
-          <button id="folder-btn" class="btn-ghost btn-xs">Choose a folder</button>
-          <div id="storage-meta" class="muted-meta">0 files · 0 B</div>
-        </div>
-
-        <div id="upload-progress-list" class="upload-progress-list"></div>
-
-        <div class="files-header">
-          <span class="muted-meta">Available on all devices</span>
-          <div class="btn-row">
-            <button id="speed-btn" class="btn-ghost btn-xs" title="Measure the link between this device and the host">Test speed</button>
-            <a id="zip-btn" class="btn-ghost btn-xs" href="/api/zip" download hidden>Save all</a>
-            <button id="clear-files-btn" class="btn-ghost btn-xs danger-text">Delete All</button>
+          <div class="upload-hint keys-only">
+            <div class="upload-title">Drop files or folders anywhere</div>
+            <div class="muted-meta">or paste a screenshot with Ctrl+V</div>
           </div>
+          <div class="btn-row">
+            <button class="btn btn-primary"><svg class="icon"><use href="#i-upload"/></svg>Choose files</button>
+            <button id="folder-btn" class="btn btn-ghost"><svg class="icon"><use href="#i-folder"/></svg>Choose a folder</button>
+          </div>
+        </div>
+        <div id="upload-progress-list" class="upload-progress-list"></div>
+        <div class="list-header">
+          <span id="storage-meta" class="muted-meta">0 files · 0 B</span>
+          <span class="spacer"></span>
+          <button id="speed-btn" class="btn btn-ghost" title="Measure the link between this device and the host"><svg class="icon"><use href="#i-gauge"/></svg>Test speed</button>
+          <a id="zip-btn" class="btn btn-ghost" href="/api/zip" title="Save everything as one zip" download hidden><svg class="icon"><use href="#i-download"/></svg>Save all</a>
+          <button id="clear-files-btn" class="btn btn-icon danger" title="Delete all files" aria-label="Delete all files"><svg class="icon"><use href="#i-trash"/></svg></button>
         </div>
         <div id="speed-result" class="speed-result" role="status" hidden></div>
         <div id="files-list" class="scroll-list"></div>
@@ -130,56 +144,60 @@
     </aside>
   </main>
 
-  <!-- Preview Modal -->
-  <div id="preview-modal" class="modal hidden">
-    <div class="modal-backdrop"></div>
-    <div class="modal-card modal-lg">
-      <div class="modal-header">
-        <span id="preview-title" class="modal-title">Preview</span>
-        <div class="btn-row">
-          <a id="preview-download" class="btn-primary btn-xs" download>Download</a>
-          <button id="preview-close" class="icon-btn">&times;</button>
-        </div>
-      </div>
-      <div id="preview-body" class="preview-body"></div>
-    </div>
-  </div>
+  <!-- Phones: one view at a time, switched from the bottom -->
+  <nav class="mobile-nav" aria-label="Views">
+    <button class="mobile-tab active" data-view="notepad"><svg class="icon"><use href="#i-note"/></svg>Notes</button>
+    <button class="mobile-tab" data-view="clips"><svg class="icon"><use href="#i-clip"/></svg><span>Clips <span id="mob-clips-cnt" class="pill-cnt">0</span></span></button>
+    <button class="mobile-tab" data-view="files"><svg class="icon"><use href="#i-folder"/></svg><span>Files <span id="mob-files-cnt" class="pill-cnt">0</span></span></button>
+  </nav>
 
-  <!-- QR Code Modal -->
-  <div id="qr-modal" class="modal hidden">
-    <div class="modal-backdrop"></div>
-    <div class="modal-card modal-sm">
-      <div class="modal-header">
-        <span class="modal-title">Open on Mobile / Tablet</span>
-        <button id="qr-close" class="icon-btn">&times;</button>
-      </div>
-      <div class="modal-body qr-modal-body">
-        <div id="qr-container" class="qr-container"></div>
-        <div id="qr-url-label" class="qr-url-label"></div>
-        <p class="muted-meta" style="text-align:center;">Scan with your phone camera on the same Wi-Fi network to share notes &amp; files.</p>
-        <button id="qr-copy-btn" class="btn-primary full-width">Copy URL</button>
-      </div>
+  <dialog id="preview-modal" class="modal modal-lg" aria-labelledby="preview-title">
+    <div class="modal-header">
+      <h2 id="preview-title" class="modal-title">Preview</h2>
+      <a id="preview-download" class="btn btn-soft" download><svg class="icon"><use href="#i-download"/></svg>Save</a>
+      <button class="btn btn-icon" data-close title="Close" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
     </div>
-  </div>
+    <div id="preview-body" class="preview-body"></div>
+  </dialog>
 
-  <!-- PIN Modal (only shown if SHARE_PIN is enabled) -->
-  <div id="pin-modal" class="modal hidden">
-    <div class="modal-backdrop"></div>
-    <div class="modal-card modal-sm">
-      <div class="modal-header">
-        <span class="modal-title">Enter LAN Passcode</span>
-      </div>
-      <div class="modal-body">
-        <p class="muted-meta">This ShareNotes hub is protected by a PIN.</p>
-        <input id="pin-input" type="password" class="text-input" placeholder="Enter PIN…" autocomplete="off" />
-        <div id="pin-error" class="error-text hidden">Incorrect PIN. Try again.</div>
-        <button id="pin-submit" class="btn-primary full-width">Unlock</button>
-      </div>
+  <dialog id="qr-modal" class="modal" aria-labelledby="qr-title">
+    <div class="modal-header">
+      <h2 id="qr-title" class="modal-title">Add a device</h2>
+      <button class="btn btn-icon" data-close title="Close" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
     </div>
-  </div>
+    <div class="modal-body centered">
+      <div id="qr-container" class="qr-container"></div>
+      <p class="muted-meta">Scan with a phone camera, or type this address in a browser on the same Wi-Fi.</p>
+      <div id="qr-url-label" class="qr-url-label"></div>
+      <button id="qr-copy-btn" class="btn btn-primary full-width"><svg class="icon"><use href="#i-copy"/></svg>Copy address</button>
+    </div>
+  </dialog>
 
-  <!-- Toast Notification -->
-  <div id="toast" class="toast hidden"></div>
+  <!-- Questions: confirmations and names -->
+  <dialog id="ask-modal" class="modal" aria-labelledby="ask-title">
+    <form method="dialog" class="modal-body">
+      <h2 id="ask-title" class="modal-title"></h2>
+      <p id="ask-text" class="muted-meta"></p>
+      <input id="ask-input" class="text-input" autocomplete="off" maxlength="80" aria-labelledby="ask-title" />
+      <div class="btn-row end">
+        <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+        <button id="ask-ok" class="btn btn-primary"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Only shown if SHARE_PIN is set -->
+  <dialog id="pin-modal" class="modal" aria-labelledby="pin-title">
+    <div class="modal-body">
+      <h2 id="pin-title" class="modal-title">Enter the PIN</h2>
+      <p class="muted-meta">The person running this ShareNotes has protected it with a PIN.</p>
+      <input id="pin-input" type="password" class="text-input" aria-label="PIN" autocomplete="off" />
+      <div id="pin-error" class="error-text hidden" role="alert"></div>
+      <button id="pin-submit" class="btn btn-primary full-width">Unlock</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast hidden" role="status" popover="manual"><span id="toast-text"></span><button id="toast-undo" class="toast-undo" hidden>Undo</button></div>
 
   <script src="/merge.js"></script>
   <script src="/upload.js"></script>

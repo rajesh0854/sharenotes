@@ -5,7 +5,7 @@
  * the same file again after a reload continues where it stopped. Browsers allow about six
  * connections per site: four here leaves room for live sync and saving notes.
  */
-window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml }) => {
+window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml, icon }) => {
   const STREAMS = 4;
   const PART = 2 * 1024 * 1024; // files up to this size go in one request
   const STALL_MS = 45000; // give up on a connection that moves nothing for this long
@@ -93,15 +93,14 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
     const el = document.createElement("div");
     el.className = "upload-item";
     el.innerHTML = `
-      <div class="upload-item-top">
-        <span class="file-name" title="${escapeHtml(title)}">${kind === "download" ? "&darr; " : ""}${escapeHtml(title)}</span>
-        <span class="btn-row">
-          <button class="btn-ghost btn-xs" data-act="toggle">Pause</button>
-          <button class="btn-ghost btn-xs danger-text" data-act="cancel" title="Cancel">&times;</button>
-        </span>
+      ${icon(kind)}
+      <div class="file-info">
+        <div class="file-name" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+        <div class="upload-stat file-meta">Starting…</div>
       </div>
-      <div class="progress-track"><div class="progress-fill"></div></div>
-      <div class="upload-stat muted-meta">Starting…</div>`;
+      <button class="btn btn-ghost" data-act="toggle">Pause</button>
+      <button class="btn btn-icon danger" data-act="cancel" title="Cancel" aria-label="Cancel">${icon("x")}</button>
+      <div class="progress-track"><div class="progress-fill"></div></div>`;
     const batch = {
       kind, title, size, el,
       state: "run", // run | wait (retrying soon) | paused | failed | done | cancelled
@@ -253,7 +252,8 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
       const speed = now > t0 ? Math.max(0, (b.moved + flying - n0) / ((now - t0) / 1000)) : 0;
 
       let text;
-      if (b.state === "run") {
+      if (b.state === "run" && !b.running && !shown) text = `${formatBytes(b.size)} · Waiting for its turn`;
+      else if (b.state === "run") {
         text = `${pct}% of ${formatBytes(b.size)}`;
         if (speed > 0) text += ` · ${formatBytes(speed)}/s · ${formatEta((b.size - shown) / speed)}`;
       } else if (b.state === "wait") text = `${pct}% · Connection lost, retrying…`;
@@ -265,6 +265,7 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
         text = `${item.path}: ${reason}` + (b.failed.length > 1 ? ` (and ${b.failed.length - 1} more)` : "");
       }
 
+      b.el.dataset.state = b.state;
       b.el.querySelector(".progress-fill").style.width = `${b.state === "done" ? 100 : pct}%`;
       const stat = b.el.querySelector(".upload-stat");
       stat.textContent = text;

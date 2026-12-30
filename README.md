@@ -8,7 +8,7 @@ Built with **Python 3 (`asyncio` + `sqlite3` WAL)** and **Vanilla HTML/CSS/JS** 
 
 ## Features
 
-- **Live Multi-Tab Notepad**: Type or paste on one device and see changes appear instantly on every other connected device via Server-Sent Events (SSE). Edits made at the same time are merged. Double-click any tab to rename it.
+- **Live Multi-Tab Notepad**: Type or paste on one device and see changes appear instantly on every other connected device via Server-Sent Events (SSE). Edits made at the same time are merged. Double-click a tab or use the pencil to rename it.
 - **Quick Clips Feed**: Send links, terminal commands, or snippets as one-click copy cards (`Ctrl+Enter` to send).
 - **Fast, Resumable File Transfer**: Drag & drop files or whole folders anywhere on the page, or press `Ctrl+V` to paste a screenshot. Files travel in small checked parts over four parallel connections, so weak Wi-Fi hurts less and a dropout, page reload or server restart continues where it stopped.
 - **Download While It Uploads**: Another device can start saving a file before the sender has finished.
