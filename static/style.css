@@ -500,10 +500,15 @@ html, body {
 
 .upload-item-top {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 5px;
 }
+
+.upload-item .btn-row { flex-shrink: 0; }
+.upload-stat { margin-top: 5px; }
+[hidden] { display: none !important; }
 
 .progress-track {
   height: 6px;

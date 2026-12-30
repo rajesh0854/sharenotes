@@ -123,14 +123,18 @@
     return pin ? `${prefix}pin=${encodeURIComponent(pin)}` : "";
   }
 
+  function askForPin() {
+    pinModal.classList.remove("hidden");
+    pinInput.focus();
+  }
+
   async function api(path, opts = {}) {
     const res = await fetch(path, {
       ...opts,
       headers: authHeaders(opts.headers || {}),
     });
     if (res.status === 401) {
-      pinModal.classList.remove("hidden");
-      pinInput.focus();
+      askForPin();
       throw new Error("PIN_REQUIRED");
     }
     if (!res.ok) {
@@ -386,13 +390,19 @@
         </div>
         <div class="file-actions">
           ${canPreview ? `<button class="btn-ghost btn-xs preview-btn">View</button>` : ""}
-          <a class="btn-primary btn-xs" href="${dlUrl}" download>Save</a>
+          <a class="btn-primary btn-xs save-btn" href="${dlUrl}" download>Save</a>
           <button class="btn-ghost btn-xs danger-text del-file-btn">&times;</button>
         </div>
       `;
 
       if (canPreview) {
         card.querySelector(".preview-btn").addEventListener("click", () => openPreview(f));
+      }
+      if (transfers.canDownload(f.size)) {
+        card.querySelector(".save-btn").addEventListener("click", (e) => {
+          e.preventDefault();
+          transfers.download(f);
+        });
       }
       card.querySelector(".del-file-btn").addEventListener("click", () => {
         api(`/api/files/${f.id}`, { method: "DELETE" }).catch(() => {});
@@ -427,58 +437,17 @@
   previewClose.addEventListener("click", () => previewModal.classList.add("hidden"));
   previewModal.querySelector(".modal-backdrop").addEventListener("click", () => previewModal.classList.add("hidden"));
 
-  function uploadFile(file) {
-    const item = document.createElement("div");
-    item.className = "upload-item";
-    item.innerHTML = `
-      <div class="upload-item-top">
-        <span class="file-name">${escapeHtml(file.name)}</span>
-        <span class="upload-stat muted-meta">0%</span>
-      </div>
-      <div class="progress-track"><div class="progress-fill"></div></div>
-    `;
-    uploadProgressList.prepend(item);
-    const statEl = item.querySelector(".upload-stat");
-    const fillEl = item.querySelector(".progress-fill");
-
-    const xhr = new XMLHttpRequest();
-    const startTime = performance.now();
-    xhr.open("PUT", `/api/files${pinQuery("?")}`);
-    xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
-    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
-    if (pin) xhr.setRequestHeader("X-Share-Pin", pin);
-
-    xhr.upload.onprogress = (e) => {
-      if (!e.lengthComputable) return;
-      const pct = Math.round((e.loaded / e.total) * 100);
-      const elapsed = Math.max(0.1, (performance.now() - startTime) / 1000);
-      const speed = e.loaded / elapsed;
-      fillEl.style.width = `${pct}%`;
-      statEl.textContent = `${pct}% · ${formatBytes(speed)}/s`;
-    };
-
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        fillEl.style.width = "100%";
-        statEl.textContent = "Done";
-        setTimeout(() => item.remove(), 1200);
-        showToast(`Uploaded ${file.name}`);
-      } else {
-        statEl.textContent = `Error (${xhr.status})`;
-        statEl.classList.add("error-text");
-      }
-    };
-
-    xhr.onerror = () => {
-      statEl.textContent = "Network error";
-      statEl.classList.add("error-text");
-    };
-
-    xhr.send(file);
-  }
+  const transfers = createTransfers({
+    listEl: uploadProgressList,
+    authHeaders,
+    onPinNeeded: askForPin,
+    toast: showToast,
+    formatBytes,
+    escapeHtml,
+  });
 
   function handleFiles(fileList) {
-    Array.from(fileList).forEach((f) => uploadFile(f));
+    transfers.upload(Array.from(fileList, (file) => ({ file, path: file.name })));
     // Switch to files tab automatically when uploading
     document.querySelector('.side-tab[data-side="files"]')?.click();
   }
@@ -557,6 +526,7 @@
     try {
       await bootstrap();
       pinModal.classList.add("hidden");
+      transfers.resumePaused();
     } catch {
       pinError.classList.remove("hidden");
     }
@@ -574,6 +544,7 @@
 
     eventSource.onopen = () => {
       connBadge.className = "badge badge-online";
+      transfers.retryNow();
     };
 
     eventSource.onerror = () => {
