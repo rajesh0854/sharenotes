@@ -3,8 +3,10 @@
     python3 -m unittest discover tests
 """
 
+import gzip
 import hashlib
 import http.client
+import io
 import json
 import os
 import random
@@ -17,6 +19,8 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
+import zipfile
 import zlib
 from collections import namedtuple
 from pathlib import Path
@@ -209,6 +213,62 @@ class Uploads(ServerCase):
         self.assertEqual(len(files), 5)
         for f in files:
             self.assertStored(f, blobs[f["name"]])
+
+    def test_gzipped_parts(self):
+        data = b"a line of log text\n" * 200_000
+        s = self.open(data)
+        gz = {"Content-Encoding": "gzip"}
+        for n in range((len(data) + PART - 1) // PART):
+            raw = data[n * PART : (n + 1) * PART]
+            url = f"/api/uploads/{s['id']}/{n}"
+            self.assertEqual(self.call("PUT", url, gzip.compress(raw + b"x"), gz)[0].status, 400)  # too long
+            self.assertEqual(self.call("PUT", url, gzip.compress(raw)[:-20], gz)[0].status, 422)  # cut short
+            self.assertEqual(self.call("PUT", url, b"not gzip", gz)[0].status, 422)
+            res, out = self.call("PUT", url, gzip.compress(raw), {**gz, "X-Crc32": f"{zlib.crc32(raw):08x}"})
+            self.assertEqual(res.status, 200)
+        self.assertStored(out["file"], data)
+
+    def test_download_while_uploading(self):
+        data = os.urandom(PART * 4 + 99)
+        s = self.open(data)
+        self.part(s, data, 0)
+        got = []
+        reader = threading.Thread(target=lambda: got.append(self.call("GET", f"/api/files/{s['id']}")))
+        reader.start()
+        for n in (2, 4, 1, 3):  # out of order: the reader must still get the right bytes
+            time.sleep(0.05)
+            self.part(s, data, n)
+        reader.join(10)
+        self.assertEqual(sha(got[0][1]), sha(data))
+
+    def test_download_fails_if_the_upload_is_cancelled(self):
+        data = os.urandom(PART * 2)
+        s = self.open(data)
+        self.part(s, data, 0)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", f"/api/files/{s['id']}")
+        res = conn.getresponse()
+        self.assertEqual(res.read(PART), data[:PART])
+        self.call("DELETE", f"/api/uploads/{s['id']}")
+        with self.assertRaises((http.client.IncompleteRead, ConnectionError)):
+            res.read()
+        conn.close()
+
+    def test_folder_as_zip(self):
+        files = {"trip/a.txt": b"one", "trip/day 1/\u0c95.txt": os.urandom(700_000), "other.txt": b"x"}
+        for name, data in [*files.items(), ("trip/a.txt", b"two")]:
+            self.call("PUT", "/api/files", data, {"X-File-Name": urllib.parse.quote(name)})
+        archive = zipfile.ZipFile(io.BytesIO(self.call("GET", "/api/zip?folder=trip")[1]))
+        self.assertIsNone(archive.testzip())
+        self.assertEqual(
+            {n: archive.read(n) for n in archive.namelist()},
+            {"trip/a.txt": b"two", "trip/a (2).txt": b"one", "trip/day 1/\u0c95.txt": files["trip/day 1/\u0c95.txt"]},
+        )
+        self.assertEqual(len(zipfile.ZipFile(io.BytesIO(self.call("GET", "/api/zip")[1])).namelist()), 4)
+        self.assertEqual(self.call("GET", "/api/zip?folder=tri")[0].status, 404)
+        self.assertEqual(len(self.call("DELETE", "/api/files?folder=trip")[1]["deleted"]), 3)
+        self.assertEqual([f["name"] for f in self.call("GET", "/api/files")[1]["files"]], ["other.txt"])
+        self.assertEqual(len(list(self.data.glob("files/*"))), 1)
 
     def test_cancel_removes_everything(self):
         data = os.urandom(PART * 2)

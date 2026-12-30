@@ -116,6 +116,7 @@ def open_url(url: str):
 STREAMS = 4
 PART = 2 * 1024 * 1024
 BLOCK = 64 * 1024
+SLOW_LINK = 20e6  # bytes/s: below this, compressing text-like files saves time
 
 
 class Offline(Exception):
@@ -189,7 +190,8 @@ class Transfer:
         self.host, self.total = host, total
         self.tasks = collections.deque()  # (file, function)
         self.lock = threading.Lock()
-        self.busy = self.moved = self.skipped = 0
+        self.busy = self.moved = self.skipped = self.wire = 0
+        self.started = time.monotonic()
         self.failed: dict[str, str] = {}
         self.offline = False
         self.stop = threading.Event()
@@ -206,6 +208,11 @@ class Transfer:
     def skip(self, n: int):
         with self.lock:
             self.skipped += n
+
+    def link_is_slow(self) -> bool:
+        """Judged by what really went over the network, once there is something to judge."""
+        elapsed = time.monotonic() - self.started
+        return elapsed > 0.5 and self.wire / elapsed < SLOW_LINK
 
     def _work(self):
         while not self.stop.is_set():
@@ -258,7 +265,7 @@ class Transfer:
             delay = min(10, delay * 2)
 
     def run(self) -> bool:
-        start = time.monotonic()
+        start = self.started = time.monotonic()
         workers = [threading.Thread(target=self._work, daemon=True) for _ in range(STREAMS)]
         [w.start() for w in workers]
         history = collections.deque(maxlen=10)
@@ -323,15 +330,24 @@ def send(host: Host, paths: list[str]) -> bool:
     host.unlock()
     transfer = Transfer(host, sum(os.path.getsize(p) for p, _ in files))
 
-    def put(url, body, headers, count):
-        def blocks():
-            view = memoryview(body)
-            for i in range(0, len(view), BLOCK):
-                yield view[i : i + BLOCK]
-                count(len(view[i : i + BLOCK]))
+    def put(url, body, headers, count, packed=None):
+        data = packed or body
 
-        headers = {"Content-Length": str(len(body)), "X-Crc32": f"{zlib.crc32(body):08x}", **headers}
-        return host.call("PUT", url, blocks(), headers)
+        def blocks():
+            view, told = memoryview(data), 0
+            for i in range(BLOCK, len(view) + BLOCK, BLOCK):
+                yield view[i - BLOCK : i]
+                now = len(body) * min(i, len(view)) // len(view)  # progress in original bytes
+                count(now - told)
+                told = now
+
+        headers = {"Content-Length": str(len(data)), "X-Crc32": f"{zlib.crc32(body):08x}", **headers}
+        if packed:
+            headers["Content-Encoding"] = "gzip"
+        answer = host.call("PUT", url, blocks(), headers)
+        with transfer.lock:
+            transfer.wire += len(data)
+        return answer
 
     def plan(path, name):
         info = os.stat(path)
@@ -353,13 +369,22 @@ def send(host: Host, paths: list[str]) -> bool:
             step, have = session["part_size"], set(session["have"])
             parts = range((info.st_size + step - 1) // step)
             transfer.skip(sum(min(step, info.st_size - n * step) for n in have))
+            with open(path, "rb") as f:
+                sample = f.read(65536)
+                f.seek(info.st_size // 2)
+                sample += f.read(65536)
+            shrinks = len(zlib.compress(sample, 1)) < len(sample) * 0.75
 
             def part(n):
                 def go(count):
                     with open(path, "rb") as f:
                         f.seek(n * step)
                         body = f.read(step)
-                    put(f"/api/uploads/{session['id']}/{n}", body, {}, count)
+                    packed = None
+                    if shrinks and transfer.link_is_slow():
+                        packer = zlib.compressobj(1, zlib.DEFLATED, 31)
+                        packed = packer.compress(body) + packer.flush()
+                    put(f"/api/uploads/{session['id']}/{n}", body, {}, count, packed)
 
                 return go
 

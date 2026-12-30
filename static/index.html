@@ -108,7 +108,9 @@
       <div id="panel-files" class="side-panel">
         <div id="upload-zone" class="upload-zone">
           <input id="file-input" type="file" multiple hidden />
-          <div class="upload-zone-title">Drop files, click to browse, or <code>Ctrl+V</code> image</div>
+          <input id="folder-input" type="file" webkitdirectory hidden />
+          <div class="upload-zone-title">Drop files or folders, click to browse, or <code>Ctrl+V</code> image</div>
+          <button id="folder-btn" class="btn-ghost btn-xs">Choose a folder</button>
           <div id="storage-meta" class="muted-meta">0 files · 0 B</div>
         </div>
 
@@ -118,6 +120,7 @@
           <span class="muted-meta">Available on all devices</span>
           <div class="btn-row">
             <button id="speed-btn" class="btn-ghost btn-xs" title="Measure the link between this device and the host">Test speed</button>
+            <a id="zip-btn" class="btn-ghost btn-xs" href="/api/zip" download hidden>Save all</a>
             <button id="clear-files-btn" class="btn-ghost btn-xs danger-text">Delete All</button>
           </div>
         </div>

@@ -4,6 +4,9 @@
   let activeNoteId = localStorage.getItem("share_active_note") || "main";
   let clips = [];
   let files = [];
+  let storage = null;
+  const uploads = new Map(); // files still arriving at the host, by id
+  const openFolders = new Set();
   let lanUrl = window.location.origin;
   let onHost = false;
   let eventSource = null;
@@ -42,6 +45,9 @@
 
   const uploadZone = $("upload-zone");
   const fileInput = $("file-input");
+  const folderInput = $("folder-input");
+  const folderBtn = $("folder-btn");
+  const zipBtn = $("zip-btn");
   const storageMeta = $("storage-meta");
   const uploadProgressList = $("upload-progress-list");
   const clearFilesBtn = $("clear-files-btn");
@@ -421,50 +427,118 @@
   // -------------------------------------------------------------------------
   // Shared Files (Streaming Upload + Preview + Download)
   // -------------------------------------------------------------------------
-  function renderFiles(storage) {
+  let renderTimer = null;
+  function renderFiles(newStorage) {
+    if (newStorage) storage = newStorage;
+    renderTimer ??= setTimeout(() => {
+      renderTimer = null;
+      drawFiles();
+    }, 60); // a folder of small files arrives in bursts
+  }
+
+  function drawFiles() {
     filesCount.textContent = files.length;
     mobFilesCnt.textContent = files.length;
+    zipBtn.hidden = files.length < 2;
     if (storage) {
       storageMeta.textContent = `${storage.file_count} ${storage.file_count === 1 ? "file" : "files"} · ${formatBytes(storage.total_bytes)}`;
     }
-    if (files.length === 0) {
-      filesList.innerHTML = `<div class="empty-state">No shared files yet.<br/>Drag &amp; drop files anywhere or press <b>Ctrl+V</b> to paste a screenshot.</div>`;
-      return;
+
+    // Files shared as a folder are shown as one card
+    const cards = [];
+    const folders = new Map();
+    for (const f of files) {
+      const slash = f.name.indexOf("/");
+      if (slash < 0) {
+        cards.push(() => fileCard(f, f.name));
+        continue;
+      }
+      const name = f.name.slice(0, slash);
+      if (!folders.has(name)) {
+        folders.set(name, []);
+        cards.push(() => folderCard(name, folders.get(name)));
+      }
+      folders.get(name).push(f);
     }
-    filesList.innerHTML = "";
-    files.forEach((f) => {
-      const card = document.createElement("div");
-      card.className = "file-card";
-      const dlUrl = `/api/files/${f.id}`;
-      const canPreview = f.mime.startsWith("image/") || (f.mime.startsWith("text/") && f.size < 512 * 1024);
-
-      card.innerHTML = `
-        <div class="file-info">
-          <div class="file-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
-          <div class="file-meta">${formatBytes(f.size)} · ${formatTime(f.created_at)}</div>
-        </div>
-        <div class="file-actions">
-          ${canPreview ? `<button class="btn-ghost btn-xs preview-btn">View</button>` : ""}
-          <a class="btn-primary btn-xs save-btn" href="${dlUrl}" download>Save</a>
-          <button class="btn-ghost btn-xs danger-text del-file-btn">&times;</button>
-        </div>
-      `;
-
-      if (canPreview) {
-        card.querySelector(".preview-btn").addEventListener("click", () => openPreview(f));
-      }
-      if (transfers.canDownload(f.size)) {
-        card.querySelector(".save-btn").addEventListener("click", (e) => {
-          e.preventDefault();
-          transfers.download(f);
-        });
-      }
-      card.querySelector(".del-file-btn").addEventListener("click", () => {
-        api(`/api/files/${f.id}`, { method: "DELETE" }).catch(() => {});
-      });
-      filesList.appendChild(card);
-    });
+    const arriving = [...uploads.values()].filter((u) => !transfers.owns(u.id)).map(arrivingCard);
+    filesList.replaceChildren(...arriving, ...cards.map((make) => make()));
+    if (!filesList.children.length) {
+      filesList.innerHTML = `<div class="empty-state">No shared files yet.<br/>Drag &amp; drop files anywhere or press <b>Ctrl+V</b> to paste a screenshot.</div>`;
+    }
   }
+
+  function card(title, meta, buttons) {
+    const el = document.createElement("div");
+    el.className = "file-card";
+    el.innerHTML = `
+      <div class="file-info">
+        <div class="file-name" title="${escapeHtml(title)}">${escapeHtml(title)}</div>
+        <div class="file-meta">${escapeHtml(meta)}</div>
+      </div>
+      <div class="file-actions">${buttons}<button class="btn-ghost btn-xs danger-text del-btn" title="Delete">&times;</button></div>`;
+    return el;
+  }
+
+  function fileCard(f, title) {
+    const canPreview = f.mime.startsWith("image/") || (f.mime.startsWith("text/") && f.size < 512 * 1024);
+    const el = card(title, `${formatBytes(f.size)} · ${formatTime(f.created_at)}`,
+      `${canPreview ? `<button class="btn-ghost btn-xs preview-btn">View</button>` : ""}
+       <a class="btn-primary btn-xs save-btn" href="/api/files/${f.id}" download>Save</a>`);
+    if (canPreview) el.querySelector(".preview-btn").addEventListener("click", () => openPreview(f));
+    if (transfers.canDownload(f.size)) {
+      el.querySelector(".save-btn").addEventListener("click", (e) => {
+        e.preventDefault();
+        transfers.download(f);
+      });
+    }
+    el.querySelector(".del-btn").addEventListener("click", () => {
+      api(`/api/files/${f.id}`, { method: "DELETE" }).catch(() => {});
+    });
+    return el;
+  }
+
+  function folderCard(name, items) {
+    const query = `folder=${encodeURIComponent(name)}`;
+    const size = items.reduce((sum, f) => sum + f.size, 0);
+    const open = openFolders.has(name);
+    const el = card(`${name}/`, `${items.length} ${items.length === 1 ? "file" : "files"} · ${formatBytes(size)}`,
+      `<button class="btn-ghost btn-xs show-btn">${open ? "Hide" : "Show"}</button>
+       <a class="btn-primary btn-xs" href="/api/zip?${query}" download>Save zip</a>`);
+    el.querySelector(".show-btn").addEventListener("click", () => {
+      if (!openFolders.delete(name)) openFolders.add(name);
+      drawFiles();
+    });
+    el.querySelector(".del-btn").addEventListener("click", () => {
+      if (confirm(`Delete "${name}" with ${items.length} files from the host?`)) {
+        api(`/api/files?${query}`, { method: "DELETE" }).catch(() => {});
+      }
+    });
+    if (!open) return el;
+    const group = document.createElement("div");
+    group.className = "folder-group";
+    group.append(el, ...items.slice(0, 300).map((f) => fileCard(f, f.name.slice(name.length + 1))));
+    if (items.length > 300) group.append(`${items.length - 300} more in the zip`);
+    return group;
+  }
+
+  // A file another device is still sending. It can be saved already: the rest follows as it arrives.
+  function arrivingCard(u) {
+    const pct = Math.floor((u.have / u.size) * 100);
+    const stopped = Date.now() - u.seen > 20000;
+    const el = card(u.name,
+      stopped
+        ? `Stopped at ${pct}% of ${formatBytes(u.size)}. Send it again from the same device to continue.`
+        : `Arriving, ${pct}% of ${formatBytes(u.size)}`,
+      stopped ? "" : `<a class="btn-primary btn-xs" href="/api/files/${u.id}" download>Save</a>`);
+    el.classList.add("arriving");
+    el.querySelector(".del-btn").addEventListener("click", () => {
+      if (stopped || confirm(`Cancel the upload of "${u.name}"?`)) {
+        api(`/api/uploads/${u.id}`, { method: "DELETE" }).catch(() => {});
+      }
+    });
+    return el;
+  }
+  setInterval(() => uploads.size && renderFiles(), 10000);
 
   async function openPreview(file) {
     previewTitle.textContent = file.name;
@@ -502,16 +576,56 @@
   });
 
   function handleFiles(fileList) {
-    transfers.upload(Array.from(fileList, (file) => ({ file, path: file.name })));
+    sendItems(Array.from(fileList, (file) => ({ file, path: file.webkitRelativePath || file.name })));
+  }
+
+  function sendItems(items) {
+    transfers.upload(items);
     // Switch to files tab automatically when uploading
     document.querySelector('.side-tab[data-side="files"]')?.click();
   }
 
+  // Dropped folders are walked through, keeping their structure in the file names
+  async function readDrop(dataTransfer) {
+    const entries = [...dataTransfer.items]
+      .filter((i) => i.kind === "file")
+      .map((i) => i.webkitGetAsEntry?.() || i.getAsFile()); // only available during the event
+    const items = [];
+    let unreadable = 0;
+    const walk = async (entry, prefix) => {
+      try {
+        if (entry instanceof File) items.push({ file: entry, path: entry.name });
+        else if (entry.isFile) {
+          items.push({ file: await new Promise((ok, no) => entry.file(ok, no)), path: prefix + entry.name });
+        } else {
+          const reader = entry.createReader();
+          for (;;) {
+            const some = await new Promise((ok, no) => reader.readEntries(ok, no));
+            if (!some.length) break;
+            for (const child of some) await walk(child, `${prefix}${entry.name}/`);
+          }
+        }
+      } catch {
+        unreadable++;
+      }
+    };
+    for (const entry of entries) if (entry) await walk(entry, "");
+    if (unreadable) showToast(`${unreadable} ${unreadable === 1 ? "item" : "items"} could not be read`);
+    return items;
+  }
+
   uploadZone.addEventListener("click", () => fileInput.click());
-  fileInput.addEventListener("change", () => {
-    if (fileInput.files.length) handleFiles(fileInput.files);
-    fileInput.value = "";
+  folderBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    folderInput.click();
   });
+  for (const input of [fileInput, folderInput]) {
+    input.addEventListener("click", (e) => e.stopPropagation());
+    input.addEventListener("change", () => {
+      if (input.files.length) handleFiles(input.files);
+      input.value = "";
+    });
+  }
 
   clearFilesBtn.addEventListener("click", () => {
     if (files.length === 0) return;
@@ -597,11 +711,12 @@
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) dropOverlay.classList.add("hidden");
   });
-  window.addEventListener("drop", (e) => {
+  window.addEventListener("drop", async (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return; // dragging text into a note
     e.preventDefault();
     dragDepth = 0;
     dropOverlay.classList.add("hidden");
-    if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+    sendItems(await readDrop(e.dataTransfer));
   });
 
   // Paste screenshot/files directly (Ctrl+V)
@@ -683,16 +798,22 @@
       renderClips();
     },
     file_added({ file, storage }) {
+      uploads.delete(file.id);
       if (!files.some((f) => f.id === file.id)) files.unshift(file);
       renderFiles(storage);
     },
-    file_deleted({ id, storage }) {
-      files = files.filter((f) => f.id !== id);
+    files_deleted({ ids, storage }) {
+      const gone = new Set(ids);
+      files = files.filter((f) => !gone.has(f.id));
       renderFiles(storage);
     },
-    files_cleared({ storage }) {
-      files = [];
-      renderFiles(storage);
+    upload({ upload }) {
+      uploads.set(upload.id, { ...upload, seen: Date.now() - upload.idle * 1000 });
+      renderFiles();
+    },
+    upload_gone({ id }) {
+      uploads.delete(id);
+      renderFiles();
     },
   };
 
@@ -755,11 +876,12 @@
   window.addEventListener("online", () => pinModal.classList.contains("hidden") && connect());
 
   async function loadEverything() {
-    const [info, notesRes, clipsRes, filesRes] = await Promise.all([
+    const [info, notesRes, clipsRes, filesRes, uploadsRes] = await Promise.all([
       api("/api/info"),
       api("/api/notes"),
       api("/api/clips"),
       api("/api/files"),
+      api("/api/uploads"),
     ]);
     lanUrl = info.urls[0];
     lanUrlText.textContent = lanUrl.replace(/^https?:\/\//, "");
@@ -777,6 +899,8 @@
     }
     clips = clipsRes.clips;
     files = filesRes.files;
+    uploads.clear();
+    uploadsRes.uploads.forEach((upload) => live.upload({ upload }));
     renderClips();
     renderFiles(filesRes.storage);
     showSyncStatus();

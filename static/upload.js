@@ -32,6 +32,20 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
     return ((c ^ -1) >>> 0).toString(16).padStart(8, "0");
   }
 
+  // Compress parts only if a sample shrinks well and the link is slow enough for it to pay off.
+  const PACKED = /\.(jpe?g|png|gif|webp|heic|avif|mp[34]|m4[av]|mov|mkv|webm|avi|aac|ogg|opus|flac|zip|gz|tgz|xz|zst|bz2|7z|rar|apk|jar|iso|docx|xlsx|pptx|pdf)$/i;
+  const SLOW_LINK = 20e6; // bytes per second
+
+  const gzip = (buffer) =>
+    new Response(new Blob([buffer]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+
+  async function shrinks({ file, path }) {
+    if (!window.CompressionStream || PACKED.test(path)) return false;
+    const middle = Math.floor(file.size / 2);
+    const sample = await new Blob([file.slice(0, 65536), file.slice(middle, middle + 65536)]).arrayBuffer();
+    return (await gzip(sample)).byteLength < sample.byteLength * 0.75;
+  }
+
   class Failure extends Error {
     constructor(status, message) {
       super(message || (status ? `Error ${status}` : "Network error"));
@@ -92,7 +106,7 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
       kind, title, size, el,
       state: "run", // run | wait (retrying soon) | paused | failed | done | cancelled
       todo: [], running: 0, live: new Set(), flight: new Map(),
-      sent: 0, fails: 0, failed: [], samples: [], started: performance.now(), moved: 0,
+      sent: 0, fails: 0, failed: [], samples: [], started: performance.now(), moved: 0, wire: 0,
     };
     el.querySelector('[data-act="toggle"]').onclick = () => (batch.state === "paused" || batch.state === "failed" ? resume(batch) : pause(batch));
     el.querySelector('[data-act="cancel"]').onclick = () => cancel(batch);
@@ -265,8 +279,11 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
   function upload(items) {
     if (!items.length) return;
     const total = items.reduce((sum, { file }) => sum + file.size, 0);
-    const title = items.length === 1 ? items[0].path : `${items.length} files`;
+    const folder = items[0].path.split("/")[0] + "/";
+    const together = items.length > 1 && items.every(({ path }) => path.startsWith(folder));
+    const title = items.length === 1 ? items[0].path : `${together ? `${folder} · ` : ""}${items.length} files`;
     const batch = createBatch("upload", title, total);
+    batch.items = items;
 
     batch.begin = (item) => {
       batch.sent -= item.counted || 0;
@@ -313,6 +330,7 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
     const body = JSON.stringify({ key: item.key, name: path, mime: file.type, size: file.size });
     const session = await request(batch, "POST", "/api/uploads", { body, headers: { "Content-Type": "application/json" } });
     item.session = session.id;
+    item.shrinks = await shrinks(item);
 
     const have = new Set(session.have);
     const step = session.part_size;
@@ -332,11 +350,20 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
   }
 
   async function sendPart(batch, item, n, slice, onProgress) {
-    const body = await slice.arrayBuffer();
+    const raw = await slice.arrayBuffer();
+    const headers = { "X-Crc32": crc32(raw), "Content-Type": "application/octet-stream" };
+    const elapsed = (performance.now() - batch.started) / 1000;
+    let body = raw;
+    if (item.shrinks && elapsed > 0.5 && batch.wire / elapsed < SLOW_LINK) {
+      body = await gzip(raw);
+      headers["Content-Encoding"] = "gzip";
+    }
+    const scale = raw.byteLength / body.byteLength;
     const res = await request(batch, "PUT", `/api/uploads/${item.session}/${n}`, {
-      body, onProgress,
-      headers: { "X-Crc32": crc32(body), "Content-Type": "application/octet-stream" },
+      body, headers,
+      onProgress: (sent) => onProgress(sent * scale),
     });
+    batch.wire += body.byteLength;
     if (res?.file) item.session = null;
   }
 
@@ -389,6 +416,7 @@ window.createTransfers = ({ listEl, onPinNeeded, toast, formatBytes, escapeHtml 
 
   return {
     upload, download, canDownload,
+    owns: (id) => batches.some((b) => b.items?.some((item) => item.session === id)),
     retryNow: () => batches.forEach(wake),
     resumePaused: () => batches.filter((b) => b.state === "paused").forEach(resume),
   };

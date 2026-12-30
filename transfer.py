@@ -20,6 +20,7 @@ CHUNK_SIZE = 256 * 1024
 KEEP_FREE = 100 * 1024 * 1024  # never fill the disk completely
 EXPIRE_AFTER = 24 * 3600  # forget unfinished uploads after a day
 SAVE_EVERY = 3.0  # seconds between progress saves
+FOLLOW_TIMEOUT = 600  # seconds a download waits for a part that is still being uploaded
 
 
 class HttpError(Exception):
@@ -66,6 +67,7 @@ class Upload:
         self.state = "open"  # open -> finishing -> finished, or cancelled
         self.changed = asyncio.Event()  # replaced every time a part lands
         self.saved_at = time.monotonic()
+        self.told_at = 0.0
 
     def part_len(self, n: int) -> int:
         return min(PART_SIZE, self.size - n * PART_SIZE)
@@ -82,15 +84,25 @@ class Upload:
             "mime": self.mime,
             "have": self.have,
             "sender": self.sender,
-            "updated_at": self.updated_at,
+            "idle": round(max(0.0, time.time() - self.updated_at), 1),
         }
+
+    async def wait_for(self, offset: int) -> int:
+        """Wait until the part holding `offset` has arrived. Returns where that part ends."""
+        n = offset // PART_SIZE
+        while self.state != "cancelled" and not self.done[n]:
+            await asyncio.wait_for(self.changed.wait(), FOLLOW_TIMEOUT)
+        if self.state == "cancelled":
+            raise ConnectionResetError("Upload was cancelled")
+        return n * PART_SIZE + self.part_len(n)
 
 
 class Uploads:
-    """All unfinished uploads. `on_done(upload)` registers a finished file and returns its record."""
+    """All unfinished uploads. `on_done(upload)` registers a finished file and returns its record,
+    `on_change(upload)` hears about new, progressing and cancelled ones."""
 
-    def __init__(self, conn, files_dir: Path, on_done):
-        self.conn, self.files_dir, self.on_done = conn, files_dir, on_done
+    def __init__(self, conn, files_dir: Path, on_done, on_change=lambda up: None):
+        self.conn, self.files_dir, self.on_done, self.on_change = conn, files_dir, on_done, on_change
         self.active: dict[str, Upload] = {}
         self.tasks: set[asyncio.Task] = set()
         with conn:
@@ -152,6 +164,7 @@ class Uploads:
                 "INSERT INTO uploads VALUES (:id, :key, :name, :mime, :size, :sender, :done, :updated_at)", row
             )
         self.active[up.id] = up
+        self.on_change(up)
         return up, True
 
     async def receive_part(self, up: Upload, n: int, length: int, crc: int | None, gzipped: bool, read) -> dict | None:
@@ -159,7 +172,7 @@ class Uploads:
         if not 0 <= n < up.parts:
             raise HttpError(400, "No such part")
         want = up.part_len(n)
-        if not gzipped and length != want:
+        if length > want + 65536 or not gzipped and length != want:
             raise HttpError(400, "Wrong part size")
 
         unzip = zlib.decompressobj(31) if gzipped else None
@@ -208,6 +221,9 @@ class Uploads:
                     up.have -= want
                     up.notify()
                 raise
+        if time.monotonic() - up.told_at > 1:
+            up.told_at = time.monotonic()
+            self.on_change(up)
         if time.monotonic() - up.saved_at > SAVE_EVERY:
             up.saved_at = time.monotonic()
             task = asyncio.create_task(self._save(up))
@@ -269,4 +285,5 @@ class Uploads:
         self._forget(up.id)
         up.path.unlink(missing_ok=True)
         up.notify()
+        self.on_change(up)
         return True

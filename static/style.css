@@ -550,6 +550,23 @@ html, body {
   gap: 10px;
 }
 
+.file-card.arriving { border-style: dashed; }
+.arriving .file-meta { white-space: normal; }
+
+.folder-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.folder-group > .file-card:not(:first-child) { margin-left: 16px; }
+.file-card { color: var(--text); }
+#folder-btn { margin: 6px 0 4px; }
+.files-header .btn-row > * { white-space: nowrap; }
+@media (max-width: 480px) { .files-header > .muted-meta { display: none; } }
+@media (pointer: coarse) and (max-width: 860px) { #folder-btn { display: none; } } /* phones cannot pick folders */
+
 .file-info {
   min-width: 0;
   flex: 1;

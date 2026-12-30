@@ -22,6 +22,7 @@ import sys
 import time
 import urllib.parse
 import uuid
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -202,30 +203,18 @@ class Store:
             )
         return self.get_file(file_id)
 
-    def delete_file(self, file_id: str):
-        rec = self.get_file(file_id)
-        if not rec:
-            return False
-        fpath = FILES_DIR / rec["stored_name"]
-        try:
-            if fpath.exists():
-                fpath.unlink()
-        except OSError:
-            pass
-        with self.conn:
-            self.conn.execute("DELETE FROM files WHERE id = ?", (file_id,))
-        return True
+    def files_in(self, folder: str = ""):
+        """Files shared as part of `folder`, or all of them."""
+        return [f for f in self.list_files() if not folder or f["name"].startswith(folder.rstrip("/") + "/")]
 
-    def clear_files(self):
-        for rec in self.list_files():
-            fpath = FILES_DIR / rec["stored_name"]
+    def delete_files(self, records: list[dict]):
+        for rec in records:
             try:
-                if fpath.exists():
-                    fpath.unlink()
+                (FILES_DIR / rec["stored_name"]).unlink(missing_ok=True)
             except OSError:
                 pass
         with self.conn:
-            self.conn.execute("DELETE FROM files")
+            self.conn.executemany("DELETE FROM files WHERE id = ?", [(rec["id"],) for rec in records])
 
     def storage_stats(self):
         row = self.conn.execute("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS total_bytes FROM files").fetchone()
@@ -476,6 +465,25 @@ class Request:
         await self.send(status, body, "application/json; charset=utf-8")
 
 
+class ZipPipe:
+    """A write-only file for zipfile: collects its output until it is sent."""
+
+    def __init__(self):
+        self.data = bytearray()
+
+    def write(self, data) -> int:
+        self.data += data
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def take(self) -> bytes:
+        data = bytes(self.data)
+        self.data.clear()
+        return data
+
+
 def parse_range(spec: str, size: int) -> tuple[int, int] | None:
     """Return (start, end) inclusive for a single "bytes=" range, or None if it cannot be served."""
     first, _, last = spec[6:].split(",")[0].strip().partition("-")
@@ -500,7 +508,7 @@ class ShareServer:
         self.store = Store(DB_PATH)
         self.hub = EventHub()
         self.guard = PinGuard(port)
-        self.uploads = Uploads(self.store.conn, FILES_DIR, self._file_ready)
+        self.uploads = Uploads(self.store.conn, FILES_DIR, self._file_ready, self._upload_changed)
         self.connections: set[asyncio.StreamWriter] = set()
         self.recent_keys: dict[str, str] = {}  # upload key -> id of the finished file
 
@@ -512,6 +520,12 @@ class ShareServer:
         self._remember(up.key, up.id)
         self.hub.broadcast("file_added", {"file": rec, "storage": self.store.storage_stats()})
         return rec
+
+    def _upload_changed(self, up):
+        if up.state == "cancelled":
+            self.hub.broadcast("upload_gone", {"id": up.id})
+        else:
+            self.hub.broadcast("upload", {"upload": up.public()})
 
     def _remember(self, key: str, file_id: str):
         if key:
@@ -652,15 +666,19 @@ class ShareServer:
             return await self._handle_small_upload(req)
         if route == "GET files/*":
             return await self._handle_file_download(req, rest[0])
-        if route == "DELETE files":
-            self.store.clear_files()
-            self.hub.broadcast("files_cleared", {"storage": self.store.storage_stats()})
-            return await req.send_json(200, {"cleared": True})
-        if route == "DELETE files/*":
-            if not self.store.delete_file(rest[0]):
+        if route in ("DELETE files", "DELETE files/*"):
+            if rest:
+                doomed = [f for f in [self.store.get_file(rest[0])] if f]
+            else:
+                doomed = self.store.files_in(req.query.get("folder", [""])[0])
+            if rest and not doomed:
                 raise HttpError(404, "File not found")
-            self.hub.broadcast("file_deleted", {"id": rest[0], "storage": self.store.storage_stats()})
-            return await req.send_json(200, {"deleted": rest[0]})
+            self.store.delete_files(doomed)
+            ids = [f["id"] for f in doomed]
+            self.hub.broadcast("files_deleted", {"ids": ids, "storage": self.store.storage_stats()})
+            return await req.send_json(200, {"deleted": ids})
+        if route == "GET zip":
+            return await self._handle_zip(req, req.query.get("folder", [""])[0].strip("/"))
 
         # --- Resumable uploads ---
         if route == "GET uploads":
@@ -803,18 +821,63 @@ class ShareServer:
         await req.send_json(201, {"file": rec})
 
     async def _handle_file_download(self, req: Request, file_id: str):
-        rec = self.store.get_file(file_id)
+        """Send a file. One that is still being uploaded is passed on as its parts arrive."""
+        up = self.uploads.active.get(file_id)
+        rec = up.public() if up else self.store.get_file(file_id)
         if not rec:
             raise HttpError(404, "File not found")
         try:
-            f = open(FILES_DIR / rec["stored_name"], "rb")
+            # Unbuffered: read-ahead could pick up a part that has not arrived yet.
+            f = open(up.path if up else FILES_DIR / rec["stored_name"], "rb", buffering=0)
         except OSError:
             raise HttpError(404, "File missing on disk")
         with f:
-            size = os.fstat(f.fileno()).st_size
-            await self._send_file(req, f, rec, size)
+            await self._send_file(req, f, rec, os.fstat(f.fileno()).st_size, up)
 
-    async def _send_file(self, req: Request, f, rec: dict, size: int):
+    async def _handle_zip(self, req: Request, folder: str):
+        """Stream several files as one zip, without a temporary copy and without compressing."""
+        files = self.store.files_in(folder)
+        if not files:
+            raise HttpError(404, "Nothing to download")
+        name = f"{os.path.basename(folder) or 'ShareNotes'}.zip"
+        await req.start(
+            200,
+            {
+                "Content-Type": "application/zip",
+                "Content-Disposition": f"attachment; filename*=UTF-8''{urllib.parse.quote(name)}",
+                "Transfer-Encoding": "chunked",
+            },
+        )
+        pipe = ZipPipe()
+
+        async def push():
+            if data := pipe.take():
+                req.writer.write(b"%x\r\n%b\r\n" % (len(data), data))
+                await req.writer.drain()
+
+        used: set[str] = set()
+        with zipfile.ZipFile(pipe, "w", zipfile.ZIP_STORED) as archive:
+            for rec in files:
+                try:
+                    source = open(FILES_DIR / rec["stored_name"], "rb")
+                except OSError:
+                    continue
+                stem, ext = os.path.splitext(rec["name"])
+                entry, n = rec["name"], 2
+                while entry in used:  # the same name can be shared twice
+                    entry, n = f"{stem} ({n}){ext}", n + 1
+                used.add(entry)
+                info = zipfile.ZipInfo(entry, time.localtime(rec["created_at"])[:6])
+                info.external_attr = 0o644 << 16
+                with source, archive.open(info, "w", force_zip64=rec["size"] > 2**31 - 1) as out:
+                    while chunk := source.read(CHUNK_SIZE):
+                        out.write(chunk)
+                        await push()
+        await push()
+        req.writer.write(b"0\r\n\r\n")
+        await req.writer.drain()
+
+    async def _send_file(self, req: Request, f, rec: dict, size: int, up=None):
         """Send a file or one range of it. The ETag lets browsers resume a broken download."""
         etag = f'"{rec["id"]}-{size}"'
         start, end, status = 0, size - 1, 200
@@ -843,8 +906,12 @@ class ShareServer:
             headers["Content-Range"] = f"bytes {start}-{end}/{size}"
         await req.start(status, headers)
         f.seek(start)
+        ready = size if up is None else 0  # everything before this offset has arrived
         while left > 0:
-            chunk = f.read(min(CHUNK_SIZE, left))
+            at = end + 1 - left
+            if at >= ready:
+                ready = await up.wait_for(at)
+            chunk = f.read(min(CHUNK_SIZE, left, ready - at))
             if not chunk:
                 raise ConnectionResetError("File got shorter while sending")
             req.writer.write(chunk)
